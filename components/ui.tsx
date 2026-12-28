@@ -1,5 +1,5 @@
 "use client";
-import { useState } from "react";
+import { useCallback, useRef, useState } from "react";
 export const many = (n: number, w: string) => `${n} ${w}${n === 1 ? "" : "s"}`;
 export const errorText = (e: unknown) => (e instanceof Error ? e.message : "Something went wrong. Please try again.");
 const ist = (o: Intl.DateTimeFormatOptions) => new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata", ...o });
@@ -23,4 +23,16 @@ export function useBusy() {
 export const Parcels = () => <svg viewBox="0 0 320 190" aria-hidden="true" style={{ width: 290, maxWidth: "100%" }}>
   <path d="M20 176h284" stroke="#4d0325" strokeWidth="10" strokeLinecap="round" /><path d="M150 82l62-20 88 18v84l-86 12-64-16z" fill="#c98a3a" /><path d="M150 82l64 16v78l-64-16z" fill="#e2a951" /><path d="M214 98l86-18v84l-86 12z" fill="#b87a2d" /><path d="M150 82l62-20 88 18-86 18z" fill="#f2c477" /><path d="M178 73l22-7 88 17-24 5z" fill="#ffe3ab" opacity=".75" />
   <path d="M232 112l50-10v40l-50 9z" fill="#fff" /><path d="M239 120l30-6M239 129l36-7M239 138l22-4" stroke="#6f0535" strokeWidth="4" strokeLinecap="round" /><path d="M34 104l34 14v58l-34-14z" fill="#128583" /><path d="M68 118l70-14v60l-70 12z" fill="#074b4a" /><path d="M34 104l70-14 34 14-70 14z" fill="#3aa5a0" /><path d="M82 128l40-8v28l-40 7z" fill="#ffd266" /><path d="M89 134l24-5M89 142l16-3" stroke="#6f0535" strokeWidth="3.5" strokeLinecap="round" /></svg>;
-export const Belt = () => <div className="belt" aria-hidden="true"><svg viewBox="0 0 900 190"><path d="M0 150h900v16H0z" fill="#3d0220" />{[0, 1, 2, 3, 4].map((i) => <g key={i} transform={`translate(${20 + i * 180} 58)`}><path d="M0 0h96v92H0z" fill="#e2a951" /><path d="M68 0h28v92H68z" fill="#c98a3a" /><path d="M30 0h16v92H30z" fill="#f2c477" /><path d="M10 41h34v31H10z" fill="#fff" /><path d="M16 51h22M16 62h14" stroke="#6f0535" strokeWidth="3" strokeLinecap="round" /></g>)}</svg></div>;
+
+// A pop-up question. ask(...) gives back the value of the button that was pressed, or "" when it is closed.
+type Ask = { title: string; text?: string; list?: string[]; buttons: [value: string, label: string][] };
+export function useAsk() {
+  const [q, setQ] = useState<Ask | null>(null), ref = useRef<HTMLDialogElement>(null), answer = useRef<(v: string) => void>(() => {});
+  const ask = useCallback((x: Ask) => new Promise<string>((ok) => { answer.current = ok; setQ(x); if (ref.current) { ref.current.returnValue = ""; ref.current.showModal(); } }), []);
+  const node = <dialog ref={ref} className="small" aria-labelledby="ask-title" onClose={(e) => answer.current(e.currentTarget.returnValue)}>{q && <form method="dialog" className="stack"><h2 id="ask-title">{q.title}</h2>{q.text && <p>{q.text}</p>}{!!q.list?.length && <ul style={{ margin: 0, paddingLeft: 18, maxHeight: 220, overflow: "auto" }}>{q.list.map((x) => <li key={x}>{x}</li>)}</ul>}
+    <div className="acts">{q.buttons.map(([v, l], i) => <button key={v + l} value={v} className={"btn" + (i === q.buttons.length - 1 ? " main" : "")}>{l}</button>)}</div></form>}</dialog>;
+  return [ask, node] as const;
+}
+export function Modal({ box, title, line, children }: { box: React.RefObject<HTMLDialogElement | null>; title: string; line?: string; children: React.ReactNode }) {
+  return <dialog ref={box} aria-label={title}><div className="stack"><div className="row between" style={{ flexWrap: "nowrap", alignItems: "flex-start" }}><div><h2 className="big">{title}</h2>{line && <p className="soft">{line}</p>}</div><button className="btn" onClick={() => box.current!.close()}>Close</button></div>{children}</div></dialog>;
+}
