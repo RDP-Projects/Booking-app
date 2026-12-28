@@ -1,7 +1,9 @@
 "use client";
 import { createClient } from "@supabase/supabase-js";
-export const configured = !!(process.env.NEXT_PUBLIC_SUPABASE_URL && process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY);
-export const supabase = createClient(process.env.NEXT_PUBLIC_SUPABASE_URL || "https://missing.supabase.co", process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY || "missing", { auth: { detectSessionInUrl: false } });
+// Either name works in Vercel. Never put the secret key in a NEXT_PUBLIC_ value.
+const key = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+export const configured = !!(process.env.NEXT_PUBLIC_SUPABASE_URL && key);
+export const supabase = createClient(process.env.NEXT_PUBLIC_SUPABASE_URL || "https://missing.supabase.co", key || "missing", { auth: { detectSessionInUrl: false } });
 
 const post = async (body: object) => {
   const { data } = await supabase.auth.getSession();
