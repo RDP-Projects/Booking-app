@@ -2,6 +2,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { api } from "@/lib/supabase";
 import { matches, Table, type Col, type Filters } from "./Table";
+import { Pick } from "./Pick";
 import { errorText, Msg, useAsk, useBusy, type Notice } from "./ui";
 
 type U = { id: string; name: string; email: string; role: "admin" | "staff"; active: boolean; waiting: boolean };
@@ -24,6 +25,6 @@ export default function Users({ me, q }: { me: string; q: string }) {
       <div className="row"><input className="in" style={{ flex: "1 1 320px", width: "auto" }} readOnly aria-label="Password link" value={link.url} onFocus={(e) => e.target.select()} /><button className="btn main" onClick={() => navigator.clipboard.writeText(link.url).then(() => setLink({ ...link, copied: true }), () => setNotice({ text: "Copy the link by hand.", kind: "warn" }))}>{link.copied ? "Copied" : "Copy link"}</button><button className="btn" onClick={() => setLink(null)}>Close</button></div></section>}
     <form className="card" onSubmit={(e) => { e.preventDefault(); void go(async () => { const r = await api<{ token: string; type: string }>({ action: "create_user", name, email, role }); show(name.trim(), r); setName(""); setEmail(""); setRole("staff"); }); }}>
       <div><h2>Create login</h2><p className="soft">You get a link to send them. They choose their own password, and you never see it.</p></div>
-      <div className="row end"><label className="lab" style={{ flex: "1 1 200px" }}>Name<input className="in" required maxLength={80} value={name} onChange={(e) => setName(e.target.value)} /></label><label className="lab" style={{ flex: "1 1 260px" }}>Email<input className="in" type="email" required value={email} onChange={(e) => setEmail(e.target.value)} /></label><label className="lab" style={{ width: 150 }}>Access<select className="in" value={role} onChange={(e) => setRole(e.target.value)}><option value="staff">Staff</option><option value="admin">Admin</option></select></label><button className="btn main" disabled={busy}>Create login</button></div></form>
+      <div className="row end"><label className="lab" style={{ flex: "1 1 200px" }}>Name<input className="in" required maxLength={80} value={name} onChange={(e) => setName(e.target.value)} /></label><label className="lab" style={{ flex: "1 1 260px" }}>Email<input className="in" type="email" required value={email} onChange={(e) => setEmail(e.target.value)} /></label><div className="lab" style={{ width: 150 }}><span>Access</span><Pick label="Access" value={role} onChange={setRole} options={[{ value: "staff", label: "Staff" }, { value: "admin", label: "Admin" }]} /></div><button className="btn main" disabled={busy}>Create login</button></div></form>
     <section className="card"><h2>All users</h2><Table label="All users" cols={cols} rows={users ?? []} shown={(users ?? []).filter((u) => matches(cols, f, q, u))} f={f} q={q} setF={setF} empty={<p>{users ? "No users match." : "Loading…"}</p>} /></section>{askBox}</>;
 }

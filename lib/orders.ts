@@ -5,9 +5,9 @@ export type Address = { name: string; address1: string; address2: string; city: 
 export type Pay = "paid" | "partial" | "cod" | "pending";
 export type Ful = "unfulfilled" | "on_hold" | "in_process" | "partly" | "scheduled" | "fulfilled";
 export type Order = { id: string; no: string; pay: Pay; ful: Ful; due: number; address: Address };
-export type Found = Order & { courier_id: number | null; seen: string; printed: { by: string; at: string } | null; manual: string; booked: { by: string; at: string } | null };
+export type Found = Order & { courier_id: number | null; seen: string; manual: string; booked: { by: string; at: string } | null };
 export type Label = { id: string; no: string; courier_id: number; address: Address };
-export type Skipped = { no: string; why: string };
+export type Skipped = { no: string; why: string; gone?: string };   // gone: the order ID to take off the Booking page
 export type Courier = { id: number; name: string };
 
 export const PAY: Record<Pay, string> = { paid: "Paid", partial: "Partially paid", cod: "COD", pending: "Payment pending" };

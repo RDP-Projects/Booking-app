@@ -7,18 +7,20 @@ import { stateName } from "@/lib/states";
 import { clock, dmy, errorText, GroupBy, isoDay, many, Msg, useBusy, type Notice } from "./ui";
 import { Labels, printLabels } from "./Strip";
 
-type P = { id: number; no: string; day: string; time: string; by: string; courier: number; pay: Pay; re: boolean; address: Address | null };
+type P = { id: number; no: string; day: string; time: string; by: string; courier: number; pay: Pay; re: boolean; over: boolean; address: Address | null };
 const RANGES = [["today", "Today"], ["yesterday", "Yesterday"], ["week", "Last 7 days"], ["custom", "Custom dates"]] as const;
 const ago = (n: number) => isoDay(new Date(Date.now() - n * 864e5));
 
 async function load(from: string, to: string) {
   const out: P[] = [];
   for (let i = 0; ; i += 1000) {
-    const { data, error } = await supabase.from("printed_orders").select("id,order_no,courier_id,payment,is_reprint,address,print_batches!inner(created_at,print_date,staff(name))").gte("print_batches.print_date", from).lte("print_batches.print_date", to).order("id", { ascending: false }).range(i, i + 999);
+    const read = (extra: string) => supabase.from("printed_orders").select("id,order_no,courier_id,payment,is_reprint,address," + extra + "print_batches!inner(created_at,print_date,staff(name))").gte("print_batches.print_date", from).lte("print_batches.print_date", to).order("id", { ascending: false }).range(i, i + 999);
+    let { data, error } = await read("is_override,");
+    if (error?.code === "42703") ({ data, error } = await read(""));   // until 5-override.sql is run
     if (error) throw new Error("The printed list could not be loaded. Please try again.");
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    for (const r of data as any[]) out.push({ id: r.id, no: r.order_no, day: r.print_batches.print_date, time: clock(new Date(r.print_batches.created_at)), by: r.print_batches.staff?.name ?? "", courier: r.courier_id, pay: r.payment, re: r.is_reprint, address: r.address });
-    if (data.length < 1000) return out;
+    for (const r of data as any[]) out.push({ id: r.id, no: r.order_no, day: r.print_batches.print_date, time: clock(new Date(r.print_batches.created_at)), by: r.print_batches.staff?.name ?? "", courier: r.courier_id, pay: r.payment, re: r.is_reprint, over: !!r.is_override, address: r.address });
+    if (data!.length < 1000) return out;
   }
 }
 export default function Printed({ admin, couriers, version, q, notice, setNotice }: { q: string; admin: boolean; couriers: Courier[]; version: number; notice: Notice; setNotice: (n: Notice) => void }) {
@@ -32,9 +34,10 @@ export default function Printed({ admin, couriers, version, q, notice, setNotice
   useEffect(() => { let on = true; if (!a || !b) return; load(a, b).then((r) => { if (on) setAll(r); }, (e) => { if (on) { setAll([]); setNotice({ text: errorText(e), kind: "bad" }); } }); return () => { on = false; }; }, [a, b, version, setNotice]);
 
   const every = (all ?? []).filter((p) => (!tf || p.time >= tf) && (!tt || p.time <= tt));
-  const reprintButton = (p: P) => p.address ? <button className="link" aria-label={`Reprint order ${p.no}`} onClick={() => { setNotice(null); setAgain({ p, label: [{ id: String(p.id), no: p.no, courier_id: p.courier, address: p.address! }] }); }}>Reprint</button> : <span className="soft">Over 30 days</span>;
+  const look = (p: P) => run(async () => { try { const r = await api<{ labels: Label[] }>({ action: "reprint", id: p.id, look: true }); setNotice(null); setAgain({ p, label: r.labels }); } catch (e) { setNotice({ text: errorText(e), kind: "bad" }); } });
+  const reprintButton = (p: P) => <button className="link" disabled={busy} aria-label={`Reprint order ${p.no}`} onClick={() => look(p)}>Reprint</button>;
   const cols: Col<P>[] = [
-    { key: "no", label: "Order ID", width: "11%", text: (p) => p.no },
+    { key: "no", label: "Order ID", width: "11%", text: (p) => p.no + (p.over ? " (O)" : ""), cell: (p) => <>{p.no}{p.over && <span className="over" title="The courier was overridden"> (O)</span>}</> },
     { key: "name", label: "Name", width: "16%", text: (p) => p.address?.name ?? "Cleared" },
     { key: "state", label: "State", width: "13%", pick: true, text: (p) => (p.address && stateName(p.address)) || "Cleared" },
     { key: "day", label: "Date", width: "11%", pick: true, text: (p) => dmy(p.day) },
@@ -44,7 +47,7 @@ export default function Printed({ admin, couriers, version, q, notice, setNotice
     { key: "kind", label: "Type", width: "9%", pick: true, text: (p) => (p.re ? "Reprint" : "First print") },
     { key: "again", label: "Label", width: "9%", plain: true, text: () => "", cell: reprintButton },
   ];
-  const rows = every.filter((p) => matches(cols, f, q, p)), re = rows.filter((p) => p.re).length;
+  const rows = every.filter((p) => matches(cols, f, q, p)), re = rows.filter((p) => p.re).length, over = rows.filter((p) => p.over).length;
   const sums = new Map<string, { id: string; day: string; by: string; n: number; re: number }>();
   for (const p of every) { const k = p.day + p.by, s = sums.get(k) ?? { id: k, day: p.day, by: p.by, n: 0, re: 0 }; if (p.re) s.re++; else s.n++; sums.set(k, s); }
   type S = { id: string; day: string; by: string; n: number; re: number };
@@ -57,7 +60,7 @@ export default function Printed({ admin, couriers, version, q, notice, setNotice
   const whoShown = people.filter((s) => matches(whoCols, wf, q, s));
   const download = () => {
     const q = (v: string) => `"${(/^[=+\-@]/.test(v) ? "'" + v : v).replace(/"/g, '""')}"`;
-    const csv = [["Order ID", "Date", "Time", ...(admin ? ["Printed by"] : []), "Courier", "Payment", "Reprint"], ...rows.map((p) => [p.no, dmy(p.day), p.time, ...(admin ? [p.by] : []), name(p.courier), PAY[p.pay], p.re ? "Yes" : ""])].map((r) => r.map(q).join(",")).join("\r\n");
+    const csv = [["Order ID", "Date", "Time", ...(admin ? ["Printed by"] : []), "Courier", "Override", "Payment", "Reprint"], ...rows.map((p) => [p.no, dmy(p.day), p.time, ...(admin ? [p.by] : []), name(p.courier), p.over ? "Yes" : "", PAY[p.pay], p.re ? "Yes" : ""])].map((r) => r.map(q).join(",")).join("\r\n");
     Object.assign(document.createElement("a"), { href: URL.createObjectURL(new Blob(["\ufeff" + csv], { type: "text/csv" })), download: `printed-orders-${a}-to-${b}.csv` }).click();
   };
   const reprint = () => run(async () => {
@@ -69,7 +72,7 @@ export default function Printed({ admin, couriers, version, q, notice, setNotice
 
   if (again) return <><h1>Printed orders</h1><Msg n={notice} /><section className="card"><div className="row between"><div><h2 className="big">Reprint order {again.p.no}</h2><p className="soft">This is counted as a reprint.</p></div><div className="row"><button className="btn" disabled={busy} onClick={() => setAgain(null)}>Back to printed orders</button><button className="btn gold" disabled={busy} onClick={reprint}>{busy ? "Printing…" : "Print label"}</button></div></div><Labels labels={again.label} courier={name} /></section></>;
   return <>
-    <div className="row between"><h1>Printed orders</h1><p role="status"><strong>{active(f) || q.trim() ? `${rows.length} of ${every.length}` : every.length}</strong> labels: {many(rows.length - re, "order")}{re > 0 && `, ${many(re, "reprint")}`}</p></div>
+    <div className="row between"><h1>Printed orders</h1><p role="status"><strong>{active(f) || q.trim() ? `${rows.length} of ${every.length}` : every.length}</strong> labels: {many(rows.length - re, "order")}{re > 0 && `, ${many(re, "reprint")}`}{over > 0 && `, ${many(over, "override")} (O)`}</p></div>
     <Msg n={notice} close={() => setNotice(null)} />
     <div className="fill">
       <section className="tools" aria-label="Dates and times"><div className="row between"><div className="row">{RANGES.map(([k, l]) => <button key={k} className="chip" aria-pressed={range === k} onClick={() => setRange(k)}>{l}</button>)}</div>

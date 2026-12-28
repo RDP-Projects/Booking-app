@@ -3,25 +3,28 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { api, apiSteps } from "@/lib/supabase";
 import { bookable, couriersAllowed, FETCH_FUL, FETCH_PAY, FIELDS, FUL, MAX_FILE, MAX_TYPED, PAY, problems, splitIds, type Address, type Courier, type Ful, type Found, type Label, type Pay, type Skipped } from "@/lib/orders";
 import { stateName } from "@/lib/states";
-import { clock, dmy, errorText, Fold, GroupBy, isoDay, many, Modal, Msg, Parcels, toTop, useAsk, useBusy, type Notice } from "./ui";
+import { dmy, errorText, Fold, GroupBy, isoDay, many, Modal, Msg, Parcels, toTop, useAsk, useBusy, type Notice } from "./ui";
 import { active, matches, Table, Tabs, type Col, type Filters } from "./Table";
 import { Labels, printLabels, readyText } from "./Strip";
+import { Pick } from "./Pick";
 
-type Row = Found & { on: boolean };
-type Result = { orders: Found[]; already: number; missing: string[]; refused: string[] };
+// first: the courier the order got first. When the courier is something else, that is an override.
+type Row = Found & { on: boolean; first: number | null };
+type Result = { orders: Found[]; printed: string[]; missing: string[]; refused: string[] };
 const ABOUT: Partial<Record<Pay | Ful, string>> = { paid: "Full amount received", partial: "Some amount still due", cod: "Pay on delivery", pending: "Not received yet", unfulfilled: "Not sent yet", on_hold: "Stopped in Shopify", in_process: "Work has started", partly: "Some items sent", scheduled: "To be sent later" };
 const NONE = "Not set";
 const flip = <T,>(l: T[], v: T) => (l.includes(v) ? l.filter((x) => x !== v) : [...l, v]);
-const was = (r: Found) => (r.printed ? `Already printed by ${r.printed.by}, ${dmy(isoDay(new Date(r.printed.at)))} ${clock(new Date(r.printed.at))}` : r.ful === "fulfilled" ? "Already fulfilled in Shopify" : "");
+const was = (r: Found) => (r.ful === "fulfilled" ? "Already fulfilled in Shopify" : "");
+const over = (r: Row) => !!r.courier_id && !!r.first && r.courier_id !== r.first;
 const list = (s: Skipped[]) => s.map((x) => `${x.no}: ${x.why}`);
-const fresh = (r: Found) => !r.printed && r.ful !== "fulfilled";           // other orders are never ticked for the user
+const fresh = (r: Found) => r.ful !== "fulfilled";           // other orders are never ticked for the user
 
 export default function Booking({ couriers: everyCourier, q, clearSearch, onPrinted }: { couriers: Courier[]; q: string; clearSearch: () => void; onPrinted: (n: Notice) => void }) {
   const couriers = useMemo(() => bookable(everyCourier), [everyCourier]), [hand, setHand] = useState<Row[]>([]), [openA, setOpenA] = useState(true), [openB, setOpenB] = useState(true);
   const [pay, setPay] = useState<Pay[]>(["paid"]), [ful, setFul] = useState<Ful[]>(["unfulfilled"]), [typed, setTyped] = useState(""), [file, setFile] = useState<{ name: string; ids: string[] } | null>(null), [fileBad, setFileBad] = useState("");
   const [stage, setStage] = useState<"start" | "fetch" | "found" | "preview" | "ready">("start"), [step, setStep] = useState({ n: 0, count: 0, manual: false });
-  const [rows, setRows] = useState<Row[]>([]), [info, setInfo] = useState(""), [f, setFilters] = useState<Filters>({}), [hf, setHf] = useState<Filters>({}), [tab, setTab] = useState("print"), [group, setGroup] = useState(false), [labels, setLabels] = useState<Label[]>([]), [notice, setNotice] = useState<Notice>(null);
-  const [edit, setEdit] = useState<{ id: string; a: Address } | null>(null), editBox = useRef<HTMLDialogElement>(null), chooseBox = useRef<HTMLDialogElement>(null), manualBox = useRef<HTMLDialogElement>(null), pickBox = useRef<HTMLDialogElement>(null);
+  const [rows, setRows] = useState<Row[]>([]), [f, setFilters] = useState<Filters>({}), [hf, setHf] = useState<Filters>({}), [tab, setTab] = useState("print"), [group, setGroup] = useState(false), [labels, setLabels] = useState<Label[]>([]), [notice, setNotice] = useState<Notice>(null);
+  const [edit, setEdit] = useState<{ r: Row; a: Address; c: number | null } | null>(null), editBox = useRef<HTMLDialogElement>(null), chooseBox = useRef<HTMLDialogElement>(null), manualBox = useRef<HTMLDialogElement>(null), pickBox = useRef<HTMLDialogElement>(null);
   const [ask, askBox] = useAsk(), { busy, run } = useBusy();
   const name = useMemo(() => { const m = new Map(everyCourier.map((c) => [c.id, c.name])); return (id: number) => m.get(id) ?? ""; }, [everyCourier]);
   useEffect(() => { if (!rows.length) return; const f = (e: BeforeUnloadEvent) => e.preventDefault(); addEventListener("beforeunload", f); return () => removeEventListener("beforeunload", f); }, [rows.length]);
@@ -32,22 +35,24 @@ export default function Booking({ couriers: everyCourier, q, clearSearch, onPrin
   const bad = (r: Row) => problems(r.address, r.courier_id), cols: Col<Row>[] = columns(), shown = rows.filter((r) => matches(cols, f, q, r)), sel = shown.filter((r) => r.on), ready = sel.filter((r) => !bad(r).length);
   function columns(): Col<Row>[] {
     return [
-      { key: "no", label: "Order ID", width: "9%", text: (r) => r.no },
+      { key: "no", label: "Order ID", width: "9%", text: (r) => r.no + (over(r) ? " (O)" : ""), cell: (r) => <>{r.no}{over(r) && <span className="over" title="You overrode the courier"> (O)</span>}</> },
       { key: "name", label: "Name", width: "14%", text: (r) => r.address.name || "Missing" },
       { key: "state", label: "State", width: "12%", pick: true, text: (r) => stateName(r.address) || "Missing" },
       { key: "zip", label: "Pin code", width: "9%", text: (r) => r.address.zip || "Missing" },
       { key: "courier", label: "Courier", width: "10%", pick: true, text: (r) => (r.courier_id ? name(r.courier_id) : NONE), cell: (r) => <span className={"tag" + (r.courier_id ? "" : " none")}>{r.courier_id ? name(r.courier_id) : NONE}</span> },
-      { key: "place", label: "Address", width: "25%", text: place, cell: (r) => <span className="addr"><span>{place(r)}</span><button className="link" aria-label={`Edit address for order ${r.no}`} onClick={() => { setEdit({ id: r.id, a: { ...r.address } }); editBox.current!.showModal(); }}>Edit</button></span> },
+      { key: "place", label: "Address", width: "25%", text: place, cell: (r) => <span className="addr"><span>{place(r)}</span><button className="link" aria-label={`Edit order ${r.no}`} onClick={() => { setEdit({ r, a: { ...r.address }, c: r.courier_id }); editBox.current!.showModal(); }}>Edit</button></span> },
       { key: "pay", label: "Payment", width: "9%", pick: true, text: due },
-      { key: "check", label: "Check", width: "12%", pick: true, text: (r) => (bad(r).length ? "Needs fixing" : was(r) ? "Printed before" : r.ful === "unfulfilled" ? "Ready" : `Ready, ${FUL[r.ful].toLowerCase()}`),
-        cell: (r) => { const p = bad(r), w = was(r); return <span className={p.length ? "no" : w ? "maybe" : "yes"}>{[w, ...(p.length ? p : w ? ["Tick to print again"] : [r.ful === "unfulfilled" ? "Ready" : `Ready. ${FUL[r.ful]}`])].filter(Boolean).join(". ")}</span>; } },
+      { key: "check", label: "Status", width: "12%", pick: true, text: (r) => (bad(r).length ? "Needs fixing" : was(r) ? "Fulfilled" : r.ful === "unfulfilled" ? "Ready" : `Ready, ${FUL[r.ful].toLowerCase()}`),
+        cell: (r) => { const p = bad(r), w = was(r); return <span className={p.length ? "no" : w ? "maybe" : "yes"}>{[w, ...(p.length ? p : w ? ["Tick to print"] : [r.ful === "unfulfilled" ? "Ready" : `Ready. ${FUL[r.ful]}`])].filter(Boolean).join(". ")}</span>; } },
     ];
   }
-  // What is filtered is what is selected. With no filter, everything is shown and selected.
-  const pickShown = (nf: Filters, nq: string) => { const c = columns(); setRows((l) => l.map((r) => ({ ...r, on: fresh(r) && matches(c, nf, nq, r) }))); };
-  const setF = (nf: Filters) => { setFilters(nf); pickShown(nf, q); };
-  const lastQ = useRef(q);
-  useEffect(() => { if (lastQ.current !== q) { lastQ.current = q; pickShown(f, q); } });   // the search box in the top bar changed
+  // Nothing is ticked at first. Choosing from a dropdown or a courier button ticks exactly what it shows, and going back to All unticks it.
+  // Typing in a search box only narrows the list, so ticks made by hand are kept.
+  const setF = (nf: Filters) => {
+    const c = columns(), lists = c.filter((x) => x.pick);
+    setFilters(nf);
+    if (lists.some((x) => (nf[x.key] ?? "") !== (f[x.key] ?? ""))) { const any = lists.some((x) => nf[x.key]); setRows((l) => l.map((r) => ({ ...r, on: any && fresh(r) && matches(c, nf, q, r) }))); }
+  };
   const order = (l: Row[]) => (group ? couriers.flatMap((c) => l.filter((r) => r.courier_id === c.id)) : l);
   const update = (test: (r: Row) => boolean, p: Partial<Row>) => setRows((l) => l.map((r) => (test(r) ? { ...r, ...p } : r)));
   const kinds = (l: Row[]) => couriers.map((c) => ({ c, n: l.filter((r) => r.courier_id === c.id).length })).filter((k) => k.n);
@@ -61,12 +66,11 @@ export default function Booking({ couriers: everyCourier, q, clearSearch, onPrin
       setNotice(null); setRows([]); setHand([]); setLabels([]); setFilters({}); setHf({}); setTab("print"); clearSearch(); setStep({ n: 0, count: 0, manual }); setStage("fetch");
       try {
         const r = await apiSteps<Result>(body, (n, count) => setStep((s) => ({ ...s, n, count: count ?? s.count })));
-        byHand = r.orders.filter((o) => o.manual && !o.booked && !o.printed);
-        setRows(r.orders.filter((o) => !o.manual).map((o) => ({ ...o, on: fresh(o) })));
-        setHand(r.orders.filter((o) => o.manual).map((o) => ({ ...o, on: false })));
-        setInfo(manual ? "Found using your order IDs." : r.already ? `${many(r.already, "order")} already printed or booked, so left out.` : "None of these were printed before.");
-        const l = [...(r.missing.length ? [`Not found in Shopify: ${r.missing.join(", ")}`] : []), ...(r.refused.length ? [`Cancelled or refunded, so not shown: ${r.refused.join(", ")}`] : [])];
-        if (l.length) setNotice({ text: "Some order IDs could not be used.", kind: "warn", list: l });
+        byHand = r.orders.filter((o) => o.manual && !o.booked);
+        setRows(r.orders.filter((o) => !o.manual).map((o) => ({ ...o, on: false, first: o.courier_id })));
+        setHand(r.orders.filter((o) => o.manual).map((o) => ({ ...o, on: false, first: null })));
+        const l = [...(r.printed.length ? [`Already printed, so see Printed orders: ${r.printed.join(", ")}`] : []), ...(r.missing.length ? [`Not found in Shopify: ${r.missing.join(", ")}`] : []), ...(r.refused.length ? [`Cancelled or refunded, so not shown: ${r.refused.join(", ")}`] : [])];
+        if (l.length) setNotice({ text: "Some order IDs are not shown here.", kind: "warn", list: l });
         setStage("found");
       } catch (e) { setNotice({ text: errorText(e), kind: "bad" }); setStage("start"); }
     });
@@ -101,14 +105,14 @@ export default function Booking({ couriers: everyCourier, q, clearSearch, onPrin
   const setCourier = async (c: Courier) => {
     pickBox.current!.close();
     const change = sel.filter((r) => r.courier_id && r.courier_id !== c.id), from = change[0] && name(change[0].courier_id!);
-    if (change.length && !(await ask({ title: `Change ${from} to ${c.name}?`, text: `${many(change.length, "order")} will change from ${from} to ${c.name}.${sel.length > change.length ? ` ${many(sel.length - change.length, "order")} without a courier will also get ${c.name}.` : ""}`, buttons: [["", "Cancel"], ["yes", "Change courier"]] }))) return;
+    if (change.length && !(await ask({ title: `Override ${from} with ${c.name}?`, text: `${many(change.length, "order")} will change from ${from} to ${c.name}.${sel.length > change.length ? ` ${many(sel.length - change.length, "order")} without a courier will also get ${c.name}.` : ""} Overridden orders show (O) next to the order ID.`, buttons: [["", "Cancel"], ["yes", "Override courier"]] }))) return;
     const ids = new Set(sel.map((r) => r.id));
-    setRows((l) => l.map((r) => ({ ...r, on: ids.has(r.id), courier_id: ids.has(r.id) ? c.id : r.courier_id })));
+    setRows((l) => l.map((r) => ({ ...r, on: ids.has(r.id), ...(ids.has(r.id) ? { courier_id: c.id, first: r.first ?? c.id } : {}) })));
     if (f.courier) setFilters({ ...f, courier: c.name });
   };
   const removeCourier = async (l: Row[], title: string) => {
     const n = l.filter((r) => r.courier_id).length, keep = new Set(l.map((r) => r.id));
-    if (await ask({ title, text: `${many(n, "order")} will have no courier until you set one again.`, list: kinds(l).map((k) => `${k.c.name}: ${k.n}`), buttons: [["", "Cancel"], ["yes", "Remove courier"]] })) { update((r) => keep.has(r.id), { courier_id: null }); if (f.courier) setFilters({ ...f, courier: NONE }); }
+    if (await ask({ title, text: `${many(n, "order")} will have no courier until you set one again.`, list: kinds(l).map((k) => `${k.c.name}: ${k.n}`), buttons: [["", "Cancel"], ["yes", "Remove courier"]] })) { update((r) => keep.has(r.id), { courier_id: null, first: null }); if (f.courier) setFilters({ ...f, courier: NONE }); }
   };
   const unpaid = sel.filter((r) => r.pay !== "paid").length;
 
@@ -121,8 +125,8 @@ export default function Booking({ couriers: everyCourier, q, clearSearch, onPrin
     { key: "phone", label: "Phone", width: "12%", text: (r) => r.address.phone || "Missing" },
     { key: "place", label: "Address", width: "24%", text: place },
     { key: "pay", label: "Payment", width: "9%", pick: true, text: due },
-    { key: "done", label: "Booking", width: "11%", pick: true, text: (r) => (r.booked ? "Booked" : r.printed ? "Printed before" : "To book"),
-      cell: (r) => r.booked ? <span className="yes">✓ Booked by {r.booked.by}, {dmy(isoDay(new Date(r.booked.at)))} <button className="link" disabled={busy} onClick={() => undo(r)}>Undo</button></span> : r.printed ? <span className="maybe">{was(r)}</span> : <span className="no" title={r.manual}>To book</span> },
+    { key: "done", label: "Booking", width: "11%", pick: true, text: (r) => (r.booked ? "Booked" : "To book"),
+      cell: (r) => r.booked ? <span className="yes">✓ Booked by {r.booked.by}, {dmy(isoDay(new Date(r.booked.at)))} <button className="link" disabled={busy} onClick={() => undo(r)}>Undo</button></span> : <span className="no" title={r.manual}>To book</span> },
   ];
   const handShown = hand.filter((r) => matches(handCols, hf, q, r)), toMark = handShown.filter((r) => r.on && !r.booked), open = handShown.filter((r) => !r.booked);
   const mark = async () => {
@@ -142,13 +146,15 @@ export default function Booking({ couriers: everyCourier, q, clearSearch, onPrin
     update((r) => not.includes(r), { on: false });
     return ready;
   };
-  const send = (l: Row[]) => order(l).map((r) => ({ id: r.id, no: r.no, seen: r.seen, courier_id: r.courier_id, address: r.address, reprint: !!r.printed }));
+  const send = (l: Row[]) => order(l).map((r) => ({ id: r.id, no: r.no, seen: r.seen, courier_id: r.courier_id, address: r.address, override: over(r) }));
   const sorted = (l: Label[]) => { const at = new Map(order(rows).map((r, i) => [r.id, i])); return [...l].sort((a, b) => at.get(a.id)! - at.get(b.id)!); };
+  const drop = (s: Skipped[]) => { const g = new Set(s.map((x) => x.gone)); setRows((l) => l.filter((r) => !g.has(r.id))); };   // printed by someone else meanwhile
   const preview = async () => { const l = await sure(); if (l) { setLabels(order(l).map((r) => ({ id: r.id, no: r.no, courier_id: r.courier_id!, address: r.address }))); setNotice(null); setStage("preview"); toTop(); } };
   const approve = async () => { const l = await sure(); if (l) await run(async () => {
     try {
       const r = await api<{ labels: Label[]; skipped: Skipped[] }>({ action: "approve", orders: send(l) });
       setNotice(r.skipped.length ? { text: "Some orders were left out:", kind: "warn", list: list(r.skipped) } : null);
+      drop(r.skipped);
       if (r.labels.length) { setLabels(sorted(r.labels)); setStage("ready"); } else setStage("found");
       toTop();
     } catch (e) { setNotice({ text: errorText(e), kind: "bad" }); toTop(); }
@@ -158,19 +164,19 @@ export default function Booking({ couriers: everyCourier, q, clearSearch, onPrin
     await run(async () => {
       try {
         const keep = new Set(labels.map((l) => l.id)), r = await api<{ labels: Label[]; skipped: Skipped[] }>({ action: "print", orders: send(rows.filter((x) => keep.has(x.id))) });
-        if (!r.labels.length) { setNotice({ text: "Nothing was printed:", kind: "warn", list: list(r.skipped) }); setStage("found"); return; }
+        if (!r.labels.length) { drop(r.skipped); setNotice({ text: "Nothing was printed:", kind: "warn", list: list(r.skipped) }); setStage("found"); return; }
         let link: string | undefined;
         try { link = await printLabels(sorted(r.labels), name); } catch (e) { console.error(e); }
-        const done = new Set(r.labels.map((l) => l.id)), left = rows.filter((x) => !done.has(x.id));
+        const done = new Set([...r.labels.map((l) => l.id), ...r.skipped.map((s) => s.gone)]), left = rows.filter((x) => !done.has(x.id));
         onPrinted({ text: `${many(r.labels.length, "label")} sent to print and moved here.${left.length ? ` ${many(left.length, "order")} still on the Booking page.` : ""}${link ? "" : " The print window did not open: use Reprint."}${r.skipped.length ? " Not printed:" : ""}`, kind: r.skipped.length || !link ? "warn" : undefined, list: list(r.skipped), link });
-        setRows(left.map((r) => ({ ...r, on: fresh(r) }))); setFilters({}); clearSearch(); setLabels([]); setNotice(null); setTyped(""); setFile(null); setStage(left.length || hand.length ? "found" : "start");
+        setRows(left.map((r) => ({ ...r, on: false }))); setFilters({}); clearSearch(); setLabels([]); setNotice(null); setTyped(""); setFile(null); setStage(left.length || hand.length ? "found" : "start");
       } catch (e) { setNotice({ text: errorText(e) + " Before trying again, check Printed orders.", kind: "bad" }); toTop(); }
     });
   };
 
   const steps = [step.manual ? "Finding your order IDs in Shopify" : "Fetching orders from Shopify", "Reading order IDs and addresses", "Checking which orders are already printed", "Mapping pin codes to couriers", "Getting your list ready"];
   const none = rows.filter((r) => !r.courier_id).length, off = busy || stage === "fetch", filtered = active(f) || !!q.trim();
-  const reset = () => { setF({}); clearSearch(); };
+  const reset = () => { setF({}); clearSearch(); };   // also unticks what a dropdown ticked
 
   const words = pay.length && ful.length ? [...pay.map((p) => PAY[p]), ...ful.map((f) => FUL[f])].join(" + ") : "Tick a payment type and an order status";
   const choose = <div className="choose"><div className="opts">
@@ -193,13 +199,14 @@ export default function Booking({ couriers: everyCourier, q, clearSearch, onPrin
       <div className="prog"><i style={{ width: `${(step.n + 1) * 20 - 8}%` }} /></div><ol className="steps">{steps.map((t, i) => <li key={t} className={i < step.n ? "done" : i === step.n ? "now" : ""}><b aria-hidden="true">{i < step.n ? "✓" : i + 1}</b>{t}</li>)}</ol></section>}
 
     {stage === "found" && <div className="fill">
-      <div className="row between"><Tabs at={tab} set={setTab} list={[["print", "To print", rows.length], ["hand", "Book manually", hand.filter((r) => !r.booked).length]]} /><p className="soft">{tab === "print" ? info : "Reserved for Blue Dart and Delhivery. Tick an order after you book it."}</p></div>
+      <section className="tools split" aria-label="Orders and couriers">
+        <div className="row between"><div className="row"><Tabs at={tab} set={setTab} list={[["print", "To print", rows.length], ["hand", "Book manually", hand.filter((r) => !r.booked).length]]} />
+          {tab === "print" && <><button className="chip" aria-pressed={!f.courier} onClick={() => setF({ ...f, courier: "" })}>All {rows.length}</button>{none > 0 && <button className="chip" aria-pressed={f.courier === NONE} onClick={() => setF({ ...f, courier: f.courier === NONE ? "" : NONE })}>No courier {none}</button>}{kinds(rows).map(({ c, n }) => <button key={c.id} className="chip" aria-pressed={f.courier === c.name} onClick={() => setF({ ...f, courier: f.courier === c.name ? "" : c.name })}>{c.name} {n}</button>)}</>}</div>
+          {tab === "print" ? <GroupBy on={group} set={setGroup} /> : <p className="soft">Reserved for Blue Dart and Delhivery. Tick an order after you book it.</p>}</div>
+        {tab === "print" && <div className="row between"><div className="row"><p role="status"><strong>{filtered ? `${shown.length} of ${many(rows.length, "order")}` : many(rows.length, "order")}</strong>, {sel.length} selected</p>{filtered && <button className="link" onClick={reset}>Clear filters</button>}</div>
+          <div className="row"><button className="btn main" disabled={!sel.length} onClick={openPicker}>{kinds(sel).length ? "Override courier" : "Set courier"}</button><button className="btn" disabled={!sel.some((r) => r.courier_id)} onClick={() => removeCourier(sel, "Remove courier from the selected orders?")}>Remove from selected</button><button className="btn" disabled={none === rows.length} onClick={() => removeCourier(rows, "Clear the courier for all orders?")}>Clear for all</button></div></div>}
+      </section>
       {tab === "print" ? <>
-        <section className="tools" aria-label="Select orders and set couriers">
-          <div className="row between"><p role="status"><strong>{filtered ? `${shown.length} of ${many(rows.length, "order")}` : many(rows.length, "order")}</strong>, {sel.length} selected</p><div className="row">{filtered && <button className="link" onClick={reset}>Clear filters</button>}<GroupBy on={group} set={setGroup} /></div></div>
-          <div className="row between"><div className="row"><button className="chip" aria-pressed={!f.courier} onClick={() => setF({ ...f, courier: "" })}>All {rows.length}</button>{none > 0 && <button className="chip" aria-pressed={f.courier === NONE} onClick={() => setF({ ...f, courier: f.courier === NONE ? "" : NONE })}>No courier {none}</button>}{kinds(rows).map(({ c, n }) => <button key={c.id} className="chip" aria-pressed={f.courier === c.name} onClick={() => setF({ ...f, courier: f.courier === c.name ? "" : c.name })}>{c.name} {n}</button>)}</div>
-            <div className="row"><button className="btn main" disabled={!sel.length} onClick={openPicker}>{kinds(sel).length ? "Change courier" : "Set courier"}</button><button className="btn" disabled={!sel.some((r) => r.courier_id)} onClick={() => removeCourier(sel, "Remove courier from the selected orders?")}>Remove from selected</button><button className="btn" disabled={none === rows.length} onClick={() => removeCourier(rows, "Clear the courier for all orders?")}>Clear for all</button></div></div>
-        </section>
         <Table label="Orders to print" cols={cols} rows={rows} shown={shown} f={f} q={q} setF={setF} rowClass={(r) => (was(r) ? "again" : "")} ticks={{ on: (r) => r.on, name: (r) => `order ${r.no}`, set: (l, on) => { const t = new Set(l.map((r) => r.id)); update((r) => t.has(r.id), { on }); } }}
           groupBy={group ? (r) => (r.courier_id ? name(r.courier_id) : NONE) : undefined} groups={[NONE, ...everyCourier.map((c) => c.name)]} empty={<p>{rows.length ? "No orders match." : hand.length ? "No orders to print here. See Book manually." : "No new orders to print. Choose other options, or fetch orders by ID."}</p>} />
         {rows.length > 0 && <div className="foot"><strong>{many(sel.length, "order")} selected, {ready.length} ready</strong><div className="row"><button className="btn" disabled={!sel.length || busy} onClick={preview}>View preview</button><button className="btn main" disabled={!sel.length || busy} onClick={approve}>{busy ? "Checking…" : "Approve and generate PDF"}</button></div></div>}
@@ -218,9 +225,10 @@ export default function Booking({ couriers: everyCourier, q, clearSearch, onPrin
     <Modal box={pickBox} title={`Courier for ${many(sel.length, "order")}`} line={kinds(sel)[0] ? `Now: ${kinds(sel)[0].c.name}` : "None set yet"}>
       {unpaid > 0 && <div className="msg warn">{many(unpaid, "selected order")} {unpaid === 1 ? "is" : "are"} COD, partially paid or payment pending, so only Blue Dart and Delhivery can be used.{unpaid < sel.length && <> <button className="link" onClick={() => update((r) => r.pay !== "paid", { on: false })}>Unselect {unpaid === 1 ? "it" : "them"}</button></>}</div>}
       <div className="picks">{couriers.map((c) => <button key={c.id} className="btn" disabled={unpaid > 0 && !couriersAllowed("cod", couriers).includes(c)} onClick={() => setCourier(c)}>{c.name}</button>)}</div></Modal>
-    <dialog ref={editBox} onClose={() => setEdit(null)} aria-labelledby="edit-title">{edit && <form method="dialog" className="stack" onSubmit={() => update((r) => r.id === edit.id, { address: Object.fromEntries(Object.entries(edit.a).map(([k, v]) => [k, v.trim().replace(/\s+/g, " ")])) as Address })}>
-      <div><h2 id="edit-title" className="big">Correct the label</h2><p className="soft">This changes the label only, not Shopify.</p></div>
-      <div className="two">{FIELDS.map(([k, l]) => <label key={k} className={"lab" + (k.startsWith("address") ? " wide" : "")}>{l}<input className="in" maxLength={200} value={edit.a[k]} onChange={(e) => setEdit({ ...edit, a: { ...edit.a, [k]: e.target.value } })} /></label>)}</div>
+    <dialog ref={editBox} onClose={() => setEdit(null)} aria-labelledby="edit-title">{edit && <form method="dialog" className="stack" onSubmit={() => update((r) => r.id === edit.r.id, { courier_id: edit.c, first: edit.r.first ?? edit.c, address: Object.fromEntries(Object.entries(edit.a).map(([k, v]) => [k, v.trim().replace(/\s+/g, " ")])) as Address })}>
+      <div><h2 id="edit-title" className="big">Edit order {edit.r.no}</h2><p className="soft">This changes the label only, not Shopify.</p></div>
+      <div className="two">{FIELDS.map(([k, l]) => <label key={k} className={"lab" + (k === "name" || k.startsWith("address") ? " wide" : "")}>{l}<input className="in" maxLength={200} value={edit.a[k]} onChange={(e) => setEdit({ ...edit, a: { ...edit.a, [k]: e.target.value } })} /></label>)}</div>
+      <div className="lab"><span>Courier</span><Pick label="Courier" value={edit.c ? String(edit.c) : ""} onChange={(v) => setEdit({ ...edit, c: Number(v) || null })} options={[...(edit.c ? [] : [{ value: "", label: NONE }]), ...couriersAllowed(edit.r.pay, couriers).map((c) => ({ value: String(c.id), label: c.name }))]} />{edit.c && edit.r.first && edit.c !== edit.r.first ? <small>Override: {name(edit.r.first)} becomes {name(edit.c)}. The order will show (O).</small> : null}</div>
       <div className="acts"><button type="button" className="btn" onClick={() => editBox.current!.close()}>Cancel</button><button className="btn main">Save</button></div></form>}</dialog>
     {askBox}
   </>;

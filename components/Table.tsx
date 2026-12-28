@@ -1,6 +1,7 @@
 "use client";
 import { useState } from "react";
 import { many } from "./ui";
+import { Pick } from "./Pick";
 
 // The one table used on every page: straight columns, a filter under every heading, ticks and groups.
 export type Col<T> = { key: string; label: string; width: string; text: (r: T) => string; cell?: (r: T) => React.ReactNode; pick?: boolean; num?: boolean; plain?: boolean };
@@ -24,12 +25,13 @@ export function Table<T extends { id: string | number }>({ cols, rows, shown, f,
     const count = new Map<string, number>();
     for (const r of rows) if (matches(cols, f, q, r, c.key)) count.set(c.text(r), (count.get(c.text(r)) ?? 0) + 1);
     if (f[c.key] && !count.has(f[c.key])) count.set(f[c.key], 0);
-    return <select className={"in slim" + (f[c.key] ? " set" : "")} aria-label={`Filter ${c.label}`} value={f[c.key] ?? ""} onChange={(e) => setF({ ...f, [c.key]: e.target.value })}><option value="">All</option>{[...count].sort((a, b) => a[0].localeCompare(b[0])).map(([v, k]) => <option key={v} value={v}>{v} ({k})</option>)}</select>;
+    const total = [...count.values()].reduce((a, b) => a + b, 0);
+    return <Pick slim set={!!f[c.key]} label={`Filter ${c.label}`} value={f[c.key] ?? ""} onChange={(v) => setF({ ...f, [c.key]: v })} options={[{ value: "", label: "All", count: total }, ...[...count].sort((a, b) => a[0].localeCompare(b[0])).map(([v, k]) => ({ value: v, label: v, count: k }))]} />;
   };
   const tickAll = ticks && <input type="checkbox" aria-label={`Select all in ${label}`} checked={every} ref={(e) => { if (e) e.indeterminate = some && !every; }} disabled={!free.length} onChange={() => ticks.set(free, !every)} />;
   const parts: [string, T[]][] = groupBy ? (groups ?? []).map((g): [string, T[]] => [g, shown.filter((r) => groupBy(r) === g)]).filter((p) => p[1].length) : [["", shown]];
   return <div className="table">
-    <div className="narrow"><div className="row between">{ticks ? <label className="chip">{tickAll}Select all</label> : <span />}<button className="btn" aria-expanded={open} onClick={() => setOpen(!open)}>Filters{n ? ` (${n})` : ""}</button></div>{open && <div className="fgrid">{cols.filter((c) => !c.plain).map((c) => <label key={c.key} className="lab">{c.label}{control(c)}</label>)}</div>}</div>
+    <div className="narrow"><div className="row between">{ticks ? <label className="chip">{tickAll}Select all</label> : <span />}<button className="btn" aria-expanded={open} onClick={() => setOpen(!open)}>Filters{n ? ` (${n})` : ""}</button></div>{open && <div className="fgrid">{cols.filter((c) => !c.plain).map((c) => <div key={c.key} className="lab"><span>{c.label}</span>{control(c)}</div>)}</div>}</div>
     <div className="box" tabIndex={0} role="region" aria-label={label}><table className="cards"><colgroup>{ticks && <col style={{ width: 48 }} />}{cols.map((c) => <col key={c.key} style={{ width: c.width }} />)}</colgroup>
       <thead><tr>{ticks && <th className="pick">{tickAll}</th>}{cols.map((c) => <th key={c.key} scope="col" className={c.num ? "num" : ""}>{c.label}</th>)}</tr><tr className="filters">{ticks && <td />}{cols.map((c) => <td key={c.key}>{control(c)}</td>)}</tr></thead>
       {parts.map(([g, l]) => <tbody key={g}>{g && <tr className="group"><th colSpan={cols.length + (ticks ? 1 : 0)} scope="rowgroup">{g} <span>{many(l.length, "order")}</span></th></tr>}

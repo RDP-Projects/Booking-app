@@ -3,7 +3,7 @@
 Next.js app on Vercel, Supabase for logins and the printed list, Shopify for orders (read only).
 
 ## First setup
-1. Supabase > SQL Editor: run `supabase/1-create-tables.sql`, then `2-clear-old-addresses.sql` and `4-manual-bookings.sql`.
+1. Supabase > SQL Editor: run `supabase/1-create-tables.sql`, then `2-clear-old-addresses.sql`, `4-manual-bookings.sql` and `5-override.sql`.
 2. Supabase > Authentication > Users: add yourself with a password. Edit and run `3-first-admin.sql`.
 3. Supabase > Authentication: turn off new user sign-ups.
 4. Vercel: import this repository and add the six values named in `.env.example`.
