@@ -1,11 +1,11 @@
 // Shared by the browser and the server.
-import { blockedState } from "./states";
+import { blockedState, stateName } from "./states";
 
 export type Address = { name: string; address1: string; address2: string; city: string; state: string; zip: string; country: string; phone: string };
 export type Pay = "paid" | "partial" | "cod" | "pending";
 export type Ful = "unfulfilled" | "on_hold" | "in_process" | "partly" | "scheduled" | "fulfilled";
-export type Order = { id: string; no: string; pay: Pay; ful: Ful; due: number; address: Address };
-export type Found = Order & { courier_id: number | null; seen: string; manual: string; booked: { by: string; at: string } | null };
+export type Order = { id: string; no: string; pay: Pay; ful: Ful; due: number; created: string; address: Address };
+export type Found = Order & { courier_id: number | null; seen: string; manual: string; booked: { by: string; at: string; service: string } | null; printed: { by: string; at: string } | null };   // by is empty for staff: only an admin sees names
 export type Label = { id: string; no: string; courier_id: number; address: Address };
 export type Skipped = { no: string; why: string; gone?: string };   // gone: the order ID to take off the Booking page
 export type Courier = { id: number; name: string };
@@ -40,8 +40,14 @@ export const bookable = (all: Courier[]) => all.filter((c) => !OFF_COURIERS.incl
 // COD, payment pending and partially paid orders use only these two, in this order. Paid orders use the pin code master.
 export const UNPAID_COURIERS = ["Blue Dart", "Delhivery"];
 export const couriersAllowed = (pay: Pay, all: Courier[]) => (pay === "paid" ? bookable(all) : UNPAID_COURIERS.flatMap((n) => bookable(all).filter((c) => c.name === n)));
+// Parcels outside India go only with World First. The rest of the manual list goes with one of the other two.
+export const WORLD = "World First", HAND_SERVICES = ["Blue Dart", "Delhivery"];
+export const abroad = (a: Address) => !!a.country && !/^(india|in|ind|bharat)$/i.test(a.country.trim());
+export const region = (a: Address) => (abroad(a) ? [a.state, a.country].filter(Boolean).join(", ") : stateName(a));
+export const servicesFor = (a: Address) => (abroad(a) ? [WORLD] : HAND_SERVICES);
 // Why this order must be booked by hand, or "" when it can be booked here.
 export function manualReason(o: { pay: Pay; address: Address }) {
+  if (abroad(o.address)) return `${o.address.country} is outside India: only ${WORLD}`;
   const state = blockedState(o.address);
   if (state) return `${state} is reserved for Blue Dart and Delhivery`;
   return o.pay !== "paid" && UNPAID_COURIERS.every((n) => OFF_COURIERS.includes(n)) ? `${PAY[o.pay]}: only Blue Dart or Delhivery` : "";

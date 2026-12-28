@@ -42,7 +42,7 @@ async function gql(query: string, variables: Record<string, unknown>): Promise<a
   throw new Problem("Shopify is busy. Please try again in a minute.", 502);
 }
 
-const FIELDS = `id name cancelledAt closedAt displayFinancialStatus displayFulfillmentStatus paymentGatewayNames phone
+const FIELDS = `id name createdAt cancelledAt closedAt displayFinancialStatus displayFulfillmentStatus paymentGatewayNames phone
  totalOutstandingSet{shopMoney{amount}} shippingAddress{name address1 address2 city provinceCode zip country phone}`;
 
 function payType(status: string, gateways: string[]): Pay | null {
@@ -64,18 +64,22 @@ function simple(n: any): (Order & { closed: boolean }) | null {
   const pay = payType(n.displayFinancialStatus, n.paymentGatewayNames ?? []);
   if (n.cancelledAt || !pay || n.displayFulfillmentStatus === "RESTOCKED") return null;
   const a = n.shippingAddress ?? {};
-  return { id: n.id, no: String(n.name).replace(/^#/, ""), pay, ful: FUL[n.displayFulfillmentStatus] ?? "in_process", due: Number(n.totalOutstandingSet.shopMoney.amount), closed: !!n.closedAt,
+  return { id: n.id, no: String(n.name).replace(/^#/, ""), pay, ful: FUL[n.displayFulfillmentStatus] ?? "in_process", due: Number(n.totalOutstandingSet.shopMoney.amount), created: String(n.createdAt ?? ""), closed: !!n.closedAt,
     address: { name: plain(a.name).replace(/(\s+[-.]+)+$/, ""), address1: plain(a.address1), address2: plain(a.address2), city: plain(a.city), state: plain(a.provinceCode), zip: plain(a.zip).replace(/\s/g, ""), country: plain(a.country), phone: phone(a.phone || n.phone || "") } };
 }
 // A short fingerprint, to notice when an order changed in Shopify after the user saw it.
 export const fingerprint = (o: Order) => createHash("sha256").update(JSON.stringify([o.id, o.no, o.pay, o.ful, o.due, o.address])).digest("hex").slice(0, 24);
 
-export async function openOrders(onPage: (count: number) => void) {
+const IST = 5.5 * 36e5, istDay = (iso: string) => new Date(Date.parse(iso) + IST).toISOString().slice(0, 10);
+// from and to are days in Indian time (2026-12-28), or "" for any date. Both days are included.
+export async function openOrders(onPage: (count: number) => void, from = "", to = "") {
+  const at = (day: string, add: number) => new Date(Date.parse(day + "T00:00:00Z") + add * 864e5 - IST).toISOString().slice(0, 19) + "Z";
+  const q = "status:open AND NOT fulfillment_status:fulfilled" + (from ? ` AND created_at:>='${at(from, 0)}'` : "") + (to ? ` AND created_at:<'${at(to, 1)}'` : "");
   const out: Order[] = [];
   for (let after: string | null = null, more = true; more;) {
     const d = (await gql(`query($c:String,$q:String){orders(first:100,after:$c,query:$q,sortKey:CREATED_AT){pageInfo{hasNextPage endCursor} nodes{${FIELDS}}}}`,
-      { c: after, q: "status:open AND NOT fulfillment_status:fulfilled" })).orders as { nodes: unknown[]; pageInfo: { hasNextPage: boolean; endCursor: string | null } };
-    for (const n of d.nodes) { const o = simple(n); if (o && !o.closed && o.ful !== "fulfilled") out.push(o); }
+      { c: after, q })).orders as { nodes: unknown[]; pageInfo: { hasNextPage: boolean; endCursor: string | null } };
+    for (const n of d.nodes) { const o = simple(n); if (o && !o.closed && o.ful !== "fulfilled" && (!from || istDay(o.created) >= from) && (!to || istDay(o.created) <= to)) out.push(o); }
     onPage(out.length);
     more = d.pageInfo.hasNextPage; after = d.pageInfo.endCursor;
   }

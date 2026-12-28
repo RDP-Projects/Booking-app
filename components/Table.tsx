@@ -11,7 +11,7 @@ export const active = (f: Filters) => Object.values(f).some((v) => v.trim());
 // Any part of a word matches, even one letter. Several words must all be found somewhere in the row.
 export function matches<T>(cols: Col<T>[], f: Filters, q: string, r: T, skip = "") {
   const all = low(cols.map((c) => c.text(r)).join(" \n "));
-  return low(q).split(/\s+/).filter(Boolean).every((w) => all.includes(w)) && cols.every((c) => { const v = (f[c.key] ?? "").trim(); return !v || c.key === skip || (c.pick ? c.text(r) === v : low(c.text(r)).includes(low(v))); });
+  return low(q).split(/\s+/).map((w) => w.replace(/^#/, "")).filter(Boolean).every((w) => all.includes(w)) && cols.every((c) => { const v = (f[c.key] ?? "").trim(); return !v || c.key === skip || (c.pick ? c.text(r) === v : low(c.text(r)).includes(low(v))); });
 }
 export function Table<T extends { id: string | number }>({ cols, rows, shown, f, q, setF, ticks, groupBy, groups, rowClass, empty, label }: {
   cols: Col<T>[]; rows: T[]; shown: T[]; f: Filters; q: string; setF: (f: Filters) => void; label: string; empty: React.ReactNode; rowClass?: (r: T) => string; groupBy?: (r: T) => string; groups?: string[];

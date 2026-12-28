@@ -1,7 +1,8 @@
 // The app's server. The browser never sees the Supabase secret key or the Shopify keys.
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { fingerprint, openOrders, ordersById, ordersByNumber, Problem } from "@/lib/shopify";
-import { couriersAllowed, FETCH_FUL, FETCH_PAY, manualReason, MAX_FILE, plain, problems, type Address, type Courier, type Found, type Label, type Order, type Skipped } from "@/lib/orders";
+import { csvRows, readPins } from "@/lib/pins";
+import { abroad, couriersAllowed, FETCH_FUL, FETCH_PAY, HAND_SERVICES, manualReason, MAX_FILE, plain, problems, type Address, type Courier, type Found, type Label, type Order, type Skipped, WORLD } from "@/lib/orders";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
@@ -22,52 +23,72 @@ async function activeCouriers(): Promise<Courier[]> {
   return data as Courier[];
 }
 // ---- Courier for a pin code (paid orders only) ----
-// WAITING FOR THE PIN CODE MASTER. Until then every order comes back with no courier and the user chooses it.
-async function couriersFor(_pins: string[]): Promise<Record<string, number>> { void _pins; return {}; }
+// The first choice in the pin code list. A pin code that is not in the list gets no courier, and the user chooses it.
+async function couriersFor(pins: string[]) {
+  const out: Record<string, number> = {};
+  for (let i = 0; i < pins.length; i += 200) {
+    const { data, error } = await db().from("pincodes").select("pin, choices, no_service").in("pin", pins.slice(i, i + 200));
+    if (noTable(error)) return out;
+    if (error) throw error;
+    for (const p of data as Any[]) if (!p.no_service && p.choices[0]) out[p.pin] = p.choices[0];
+  }
+  return out;
+}
 
-async function printedBefore(ids: string[]) {
-  const out: Record<string, { by: string; at: string }> = {};
+type Seen = Record<string, { by: string; at: string }>;
+type Hand = Record<string, { by: string; at: string; service: string }>;
+async function printedBefore(ids: string[], me: Me) {
+  const out: Seen = {};
   for (let i = 0; i < ids.length; i += 100) {
     const { data, error } = await db().from("printed_orders").select("shopify_order_id, print_batches(created_at, staff(name))").eq("is_reprint", false).in("shopify_order_id", ids.slice(i, i + 100));
     if (error) throw error;
-    for (const r of data as Any[]) out[r.shopify_order_id] = { by: r.print_batches.staff.name, at: r.print_batches.created_at };
+    for (const r of data as Any[]) out[r.shopify_order_id] = { by: me.role === "admin" ? r.print_batches.staff.name : "", at: r.print_batches.created_at };
   }
   return out;
 }
 // Orders marked as booked by hand. Works as an empty list until 4-manual-bookings.sql is run.
 const noTable = (e: { code?: string } | null) => e?.code === "42P01" || e?.code === "PGRST205";
-async function bookedByHand(ids: string[]) {
-  const out: Record<string, { by: string; at: string }> = {};
+const noColumn = (e: { code?: string } | null) => e?.code === "42703" || e?.code === "PGRST204";
+async function bookedByHand(ids: string[], me: Me) {
+  const out: Hand = {};
   for (let i = 0; i < ids.length; i += 100) {
-    const { data, error } = await db().from("manual_bookings").select("shopify_order_id, created_at, staff(name)").in("shopify_order_id", ids.slice(i, i + 100));
+    const read = (cols: string) => db().from("manual_bookings").select(cols).in("shopify_order_id", ids.slice(i, i + 100));
+    let { data, error } = await read("shopify_order_id, created_at, service, staff(name)");
+    if (noColumn(error)) ({ data, error } = await read("shopify_order_id, created_at, staff(name)"));   // until 6-pin-codes.sql is run
     if (noTable(error)) return out;
     if (error) throw error;
-    for (const r of data as Any[]) out[r.shopify_order_id] = { by: r.staff.name, at: r.created_at };
+    for (const r of data as Any[]) out[r.shopify_order_id] = { by: me.role === "admin" ? r.staff.name : "", at: r.created_at, service: r.service ?? "" };
   }
   return out;
 }
-async function present(orders: Order[], booked: Record<string, { by: string; at: string }>, step: (n: number) => void): Promise<Found[]> {
+async function present(orders: Order[], printed: Seen, booked: Hand, step: (n: number) => void): Promise<Found[]> {
   step(3);
-  const all = await activeCouriers(), map = await couriersFor([...new Set(orders.filter((o) => o.pay === "paid").map((o) => o.address.zip))]);
+  const all = await activeCouriers(), on = new Set(couriersAllowed("paid", all).map((c) => c.id)), map = await couriersFor([...new Set(orders.filter((o) => o.pay === "paid").map((o) => o.address.zip))]);
   step(4);
-  return orders.map(({ id, no, pay, ful, due, address }) => ({ id, no, pay, ful, due, address, courier_id: (pay === "paid" ? map[address.zip] : couriersAllowed(pay, all)[0]?.id) ?? null, booked: booked[id] ?? null, manual: manualReason({ pay, address }), seen: fingerprint({ id, no, pay, ful, due, address }) }));
+  return orders.map((o) => {
+    const { id, no, pay, ful, due, created, address } = o, manual = manualReason(o), first = pay === "paid" ? map[address.zip] : couriersAllowed(pay, all)[0]?.id;
+    return { id, no, pay, ful, due, created, address, manual, courier_id: !manual && !printed[id] && first && (pay !== "paid" || on.has(first)) ? first : null, printed: printed[id] ?? null, booked: booked[id] ?? null, seen: fingerprint(o) };
+  });
 }
 
 type Step = (step: number, count?: number) => void;
 const strings = (v: unknown) => (Array.isArray(v) ? v.map(String) : []);
 
-async function start(b: Any, step: Step) {
+const day = (v: unknown) => { const s = String(v ?? ""); if (s && (!/^\d{4}-\d{2}-\d{2}$/.test(s) || isNaN(Date.parse(s)))) throw new Problem("Choose a correct date."); return s; };
+async function start(b: Any, step: Step, me: Me) {
+  const from = day(b.from), to = day(b.to);
+  if (from && to && from > to) throw new Problem("The From date must not be after the To date.");
   const pay = FETCH_PAY.filter((x) => strings(b.pay).includes(x)) as string[], ful = FETCH_FUL.filter((x) => strings(b.ful).includes(x)) as string[];
   step(0);
-  const all = await openOrders((n) => step(0, n));
+  const all = await openOrders((n) => step(0, n), from, to);
   step(1);
   const match = all.filter((o) => pay.includes(o.pay) && ful.includes(o.ful));
   step(2);
-  const printed = await printedBefore(match.map((o) => o.id));
-  const booked = await bookedByHand(match.map((o) => o.id)), left = match.filter((o) => !printed[o.id] && !booked[o.id]);
-  return { orders: await present(left, {}, step), printed: [], missing: [], refused: [] };
+  const printed = await printedBefore(match.map((o) => o.id), me);
+  const booked = await bookedByHand(match.map((o) => o.id), me), left = match.filter((o) => !printed[o.id] && !booked[o.id]);
+  return { orders: await present(left, {}, {}, step), missing: [], refused: [] };
 }
-async function find(b: Any, step: Step) {
+async function find(b: Any, step: Step, me: Me) {
   const ids = [...new Set(strings(b.ids).map((x) => x.trim().replace(/^#/, "")).filter(Boolean))];
   if (!ids.length) throw new Problem("Enter at least one order ID.");
   if (ids.length > MAX_FILE) throw new Problem(`Only ${MAX_FILE} order IDs are allowed at a time.`);
@@ -76,8 +97,8 @@ async function find(b: Any, step: Step) {
   step(0);
   const f = await ordersByNumber(ids);
   step(1); step(2);
-  const printed = await printedBefore(f.orders.map((o) => o.id)), left = f.orders.filter((o) => !printed[o.id]);
-  return { orders: await present(left, await bookedByHand(left.map((o) => o.id)), step), printed: f.orders.filter((o) => printed[o.id]).map((o) => o.no), missing: f.missing, refused: f.refused };
+  const all = f.orders.map((o) => o.id);
+  return { orders: await present(f.orders, await printedBefore(all, me), await bookedByHand(all, me), step), missing: f.missing, refused: f.refused };
 }
 // Checks the chosen orders against Shopify again, just before labels are made or printed.
 async function check(b: Any) {
@@ -95,17 +116,17 @@ async function check(b: Any) {
     if (hand) { skipped.push({ no: o.no, why: `Book manually. ${hand}` }); continue; }
     const courier_id = couriersAllowed(o.pay, couriers).find((c) => c.id === Number(r.courier_id))?.id ?? null, bad = problems(address, courier_id);
     if (bad.length || !courier_id) skipped.push({ no: o.no, why: bad.join(". ") });
-    else ready.push({ id: o.id, no: o.no, pay: o.pay, ful: o.ful, due: o.due, address, courier_id, override: r.override === true });
+    else ready.push({ id: o.id, no: o.no, pay: o.pay, ful: o.ful, due: o.due, created: o.created, address, courier_id, override: r.override === true });
   }
   return { ready, skipped };
 }
 const label = ({ id, no, courier_id, address }: Label): Label => ({ id, no, courier_id, address });
 
 const actions: Record<string, (b: Any, me: Me) => Promise<unknown>> = {
-  async approve(b) {
-    const { ready, skipped } = await check(b), done = await printedBefore(ready.map((o) => o.id));
+  async approve(b, me) {
+    const { ready, skipped } = await check(b), done = await printedBefore(ready.map((o) => o.id), me);
     const ok = ready.filter((o) => !done[o.id]);
-    for (const o of ready) if (!ok.includes(o)) skipped.push({ no: o.no, why: `Already printed by ${done[o.id].by}`, gone: o.id });
+    for (const o of ready) if (!ok.includes(o)) skipped.push({ no: o.no, why: "Already printed" + (done[o.id].by && ` by ${done[o.id].by}`), gone: o.id });
     return { labels: ok.map(label), skipped };
   },
   async print(b, me) {
@@ -113,18 +134,29 @@ const actions: Record<string, (b: Any, me: Me) => Promise<unknown>> = {
     if (!ready.length) return { labels: [], skipped };
     const { data, error } = await db().rpc("save_print", { p_staff: me.id, p_orders: ready });
     if (error) throw error;
-    for (const o of ready) if (data.already_printed.includes(o.id)) skipped.push({ no: o.no, why: "Already printed by someone else", gone: o.id });
+    for (const o of ready) if (data.already_printed.includes(o.id)) skipped.push({ no: o.no, why: "Already printed", gone: o.id });
     return { labels: ready.filter((o) => data.printed.includes(o.id)).map(label), skipped };
   },
-  // Remembers orders that were booked by hand: { ids }
+  // Printed orders whose ID contains what was searched, so the Booking page can show that they are done: { q }
+  async printed(b, me) {
+    const q = String(b.q ?? "").replace(/[^A-Za-z0-9-]/g, "").slice(0, 30);
+    if (q.length < 3) return { orders: [] };
+    const { data, error } = await db().from("printed_orders").select("shopify_order_id, order_no, courier_id, payment, order_status, address, print_batches(created_at, staff(name))").eq("is_reprint", false).ilike("order_no", `%${q}%`).order("id", { ascending: false }).limit(20);
+    if (error) throw error;
+    const none: Address = { name: "", address1: "", address2: "", city: "", state: "", zip: "", country: "", phone: "" };
+    return { orders: (data as Any[]).map((r): Found => ({ id: r.shopify_order_id, no: r.order_no, pay: r.payment, ful: r.order_status, due: 0, created: "", address: { ...none, ...r.address }, courier_id: r.courier_id, manual: "", booked: null, seen: "", printed: { by: me.role === "admin" ? r.print_batches.staff.name : "", at: r.print_batches.created_at } })) };
+  },
+  // Remembers orders that were booked by hand: { ids, service }. Parcels outside India are always World First.
   async mark_manual(b, me) {
     const ids = strings(b.ids).slice(0, 500);
     if (!ids.length) throw new Problem("Select at least one order.");
-    const live = [...(await ordersById(ids)).values()].filter((o) => manualReason(o));
-    const { error } = await db().from("manual_bookings").upsert(live.map((o) => ({ shopify_order_id: o.id, order_no: o.no, staff_id: me.id })), { onConflict: "shopify_order_id", ignoreDuplicates: true });
-    if (noTable(error)) throw new Problem("Run 4-manual-bookings.sql in Supabase first, then try again.");
+    const live = [...(await ordersById(ids)).values()].filter((o) => manualReason(o)), service = HAND_SERVICES.find((s) => s === b.service);
+    if (!service && live.some((o) => !abroad(o.address))) throw new Problem("Choose the service you booked with.");
+    const used = (o: Order) => (abroad(o.address) ? WORLD : service!);
+    const { error } = await db().from("manual_bookings").upsert(live.map((o) => ({ shopify_order_id: o.id, order_no: o.no, staff_id: me.id, service: used(o) })), { onConflict: "shopify_order_id", ignoreDuplicates: true });
+    if (noTable(error) || noColumn(error)) throw new Problem("Run 6-pin-codes.sql in Supabase first, then try again.");
     if (error) throw error;
-    return { done: live.map((o) => o.id) };
+    return { done: live.map((o) => ({ id: o.id, service: used(o) })) };
   },
   async undo_manual(b, me) {
     let q = db().from("manual_bookings").delete().eq("shopify_order_id", String(b.id));
@@ -148,7 +180,42 @@ const actions: Record<string, (b: Any, me: Me) => Promise<unknown>> = {
     return { labels: [label(o)], skipped: [] };
   },
 };
+const NEED6 = "Run 6-pin-codes.sql in Supabase first, then try again.";
+async function sheetRows(link: string) {
+  const id = link.match(/^https:\/\/docs\.google\.com\/spreadsheets\/d\/([\w-]{20,100})/)?.[1], gid = link.match(/[?#&]gid=(\d+)/)?.[1] ?? "0";
+  if (!id) throw new Problem("Paste the full Google Sheet link. It starts with https://docs.google.com/spreadsheets/d/");
+  for (const path of [`export?format=csv&gid=${gid}`, `gviz/tq?tqx=out:csv&headers=1&gid=${gid}`]) {
+    const r = await fetch(`https://docs.google.com/spreadsheets/d/${id}/${path}`, { cache: "no-store" }).catch(() => null);
+    if (r?.ok && (r.headers.get("content-type") ?? "").includes("text/csv")) return csvRows(await r.text());
+  }
+  throw new Problem("The sheet could not be opened. Share it as \"Anyone with the link: Viewer\", or upload it as an Excel file.");
+}
 const adminActions: typeof actions = {
+  async pins_info() {
+    const { count, error } = await db().from("pincodes").select("pin", { count: "exact", head: true });
+    const { data, error: e2 } = await db().from("settings").select("key, value, updated_at");
+    if (noTable(e2)) throw new Problem(NEED6);
+    if (error || e2) throw error ?? e2;
+    const get = (k: string) => (data as Any[]).find((x) => x.key === k);
+    return { count: count ?? 0, at: get("pincodes_saved")?.updated_at ?? null, sheet: get("pincode_sheet")?.value ?? "" };
+  },
+  // Reads the Google Sheet ({ link }) or an uploaded file ({ rows }) and replaces the saved list.
+  async pins_save(b) {
+    const link = Array.isArray(b.rows) ? "" : String(b.link ?? "").trim(), rows = Array.isArray(b.rows) ? (b.rows as unknown[]).filter(Array.isArray) as unknown[][] : await sheetRows(link);
+    const read = readPins(rows, await activeCouriers());
+    if (!read) throw new Problem("The first row must have a Pincode column and a 1st Choice column. Open the correct tab in the sheet, then copy its link.");
+    if (!read.pins.length) throw new Problem("No correct pin codes were found, so the old list was kept.");
+    const { error } = await db().rpc("save_pincodes", { p_pins: read.pins, p_sheet: link });
+    if (error?.code === "PGRST202") throw new Problem(NEED6);
+    if (error) throw error;
+    return { report: read.report };
+  },
+  async pin_check(b) {
+    const { data, error } = await db().from("pincodes").select("pin, choices, no_service").eq("pin", String(b.pin)).maybeSingle();
+    if (noTable(error)) throw new Problem(NEED6);
+    if (error) throw error;
+    return { row: data };
+  },
   async users() {
     const { data, error } = await db().from("staff").select("id,name,email,role,active").order("name");
     if (error) throw error;
@@ -200,7 +267,7 @@ export async function POST(req: Request) {
       return new Response(new ReadableStream({
         async start(c) {
           const send = (x: object) => { try { c.enqueue(enc.encode(JSON.stringify(x) + "\n")); } catch { /* the user left the page */ } };
-          try { send({ result: await (name === "start" ? start : find)(b, (step, count) => send({ step, count })) }); }
+          try { send({ result: await (name === "start" ? start : find)(b, (step, count) => send({ step, count }), me as Me) }); }
           catch (e) { send({ error: readable(e).error }); }
           try { c.close(); } catch { /* already closed */ }
         },
