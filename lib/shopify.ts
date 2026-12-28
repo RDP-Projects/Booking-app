@@ -65,7 +65,7 @@ function simple(n: any): (Order & { closed: boolean }) | null {
   if (n.cancelledAt || !pay || n.displayFulfillmentStatus === "RESTOCKED") return null;
   const a = n.shippingAddress ?? {};
   return { id: n.id, no: String(n.name).replace(/^#/, ""), pay, ful: FUL[n.displayFulfillmentStatus] ?? "in_process", due: Number(n.totalOutstandingSet.shopMoney.amount), closed: !!n.closedAt,
-    address: { name: plain(a.name), address1: plain(a.address1), address2: plain(a.address2), city: plain(a.city), state: plain(a.provinceCode), zip: plain(a.zip).replace(/\s/g, ""), country: plain(a.country), phone: phone(a.phone || n.phone || "") } };
+    address: { name: plain(a.name).replace(/(\s+[-.]+)+$/, ""), address1: plain(a.address1), address2: plain(a.address2), city: plain(a.city), state: plain(a.provinceCode), zip: plain(a.zip).replace(/\s/g, ""), country: plain(a.country), phone: phone(a.phone || n.phone || "") } };
 }
 // A short fingerprint, to notice when an order changed in Shopify after the user saw it.
 export const fingerprint = (o: Order) => createHash("sha256").update(JSON.stringify([o.id, o.no, o.pay, o.ful, o.due, o.address])).digest("hex").slice(0, 24);

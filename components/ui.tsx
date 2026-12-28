@@ -8,9 +8,10 @@ export const clock = (d: Date) => ist({ hour: "2-digit", minute: "2-digit", hour
 export const dmy = (day: string) => day.split("-").reverse().join("-");
 
 export type Notice = { text: string; kind?: "bad" | "warn"; list?: string[]; link?: string } | null;
-export function Msg({ n }: { n: Notice }) {
+export const toTop = () => document.querySelector("main")?.scrollTo(0, 0);
+export function Msg({ n, close }: { n: Notice; close?: () => void }) {
   if (!n) return null;
-  return <div className={"msg " + (n.kind ?? "")} role={n.kind === "bad" ? "alert" : "status"}>{n.text}{n.link && <> <a href={n.link} target="_blank" rel="noreferrer">Open the PDF</a></>}{!!n.list?.length && <ul>{n.list.map((x) => <li key={x}>{x}</li>)}</ul>}</div>;
+  return <div className={"msg " + (n.kind ?? "")} role={n.kind === "bad" ? "alert" : "status"}><div>{n.text}{n.link && <> <a href={n.link} target="_blank" rel="noreferrer">Open the PDF</a></>}{!!n.list?.length && <ul>{n.list.map((x) => <li key={x}>{x}</li>)}</ul>}</div>{close && <button aria-label="Close this message" onClick={close}>×</button>}</div>;
 }
 export function Fold({ title, line, open, onFlip, children }: { title: string; line?: string; open: boolean; onFlip: () => void; children: React.ReactNode }) {
   return <section className="card fold"><div className="bar"><div style={{ flex: "1 1 0", minWidth: 0 }}><h2>{title}</h2>{line && <p className="soft">{line}</p>}</div><button className="btn" onClick={onFlip} aria-expanded={open} aria-label={`${open ? "Collapse" : "Expand"} ${title}`}>{open ? "Collapse" : "Expand"}</button></div>{open && <div className="body">{children}</div>}</section>;

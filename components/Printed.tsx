@@ -2,7 +2,9 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { api, supabase } from "@/lib/supabase";
 import { PAY, type Address, type Courier, type Label, type Pay } from "@/lib/orders";
-import { clock, dmy, errorText, Fold, GroupBy, isoDay, many, Msg, useBusy, type Notice } from "./ui";
+import { active, matches, Table, Tabs, type Col, type Filters } from "./Table";
+import { stateName } from "@/lib/states";
+import { clock, dmy, errorText, GroupBy, isoDay, many, Msg, useBusy, type Notice } from "./ui";
 import { Labels, printLabels } from "./Strip";
 
 type P = { id: number; no: string; day: string; time: string; by: string; courier: number; pay: Pay; re: boolean; address: Address | null };
@@ -19,21 +21,40 @@ async function load(from: string, to: string) {
     if (data.length < 1000) return out;
   }
 }
-export default function Printed({ admin, couriers, version, notice, setNotice }: { admin: boolean; couriers: Courier[]; version: number; notice: Notice; setNotice: (n: Notice) => void }) {
+export default function Printed({ admin, couriers, version, q, notice, setNotice }: { q: string; admin: boolean; couriers: Courier[]; version: number; notice: Notice; setNotice: (n: Notice) => void }) {
   const [range, setRange] = useState<(typeof RANGES)[number][0]>("today"), [from, setFrom] = useState(ago(0)), [to, setTo] = useState(ago(0));
-  const [tf, setTf] = useState(""), [tt, setTt] = useState(""), [no, setNo] = useState(""), [cid, setCid] = useState(0), [by, setBy] = useState(""), [group, setGroup] = useState(false), [who, setWho] = useState(true);
+  const [tf, setTf] = useState(""), [tt, setTt] = useState(""), [f, setF] = useState<Filters>({}), [wf, setWf] = useState<Filters>({}), [group, setGroup] = useState(false), [tab, setTab] = useState("labels");
   const [all, setAll] = useState<P[] | null>(null), [again, setAgain] = useState<{ p: P; label: Label[] } | null>(null), { busy, run } = useBusy();
   const name = useMemo(() => { const m = new Map(couriers.map((c) => [c.id, c.name])); return (id: number) => m.get(id) ?? ""; }, [couriers]);
   const [a, b] = range === "today" ? [ago(0), ago(0)] : range === "yesterday" ? [ago(1), ago(1)] : range === "week" ? [ago(6), ago(0)] : [from, to];
-  const clear = useCallback(() => { setRange("today"); setTf(""); setTt(""); setNo(""); setCid(0); setBy(""); }, []);
+  const clear = useCallback(() => { setRange("today"); setTf(""); setTt(""); setF({}); setWf({}); }, []);
   useEffect(() => { if (version) clear(); }, [version, clear]);
   useEffect(() => { let on = true; if (!a || !b) return; load(a, b).then((r) => { if (on) setAll(r); }, (e) => { if (on) { setAll([]); setNotice({ text: errorText(e), kind: "bad" }); } }); return () => { on = false; }; }, [a, b, version, setNotice]);
 
-  const rows = (all ?? []).filter((p) => p.no.toLowerCase().includes(no.trim().toLowerCase()) && (!tf || p.time >= tf) && (!tt || p.time <= tt) && (!cid || p.courier === cid) && (!by || p.by === by));
-  const re = rows.filter((p) => p.re).length, people = [...new Set((all ?? []).map((p) => p.by))].sort();
-  const sums = new Map<string, { day: string; by: string; n: number; re: number }>();
-  for (const p of rows) { const k = p.day + p.by, s = sums.get(k) ?? { day: p.day, by: p.by, n: 0, re: 0 }; if (p.re) s.re++; else s.n++; sums.set(k, s); }
-  const groups: [string, P[]][] = group ? couriers.map((c): [string, P[]] => [c.name, rows.filter((p) => p.courier === c.id)]).filter((g) => g[1].length) : rows.length ? [["", rows]] : [];
+  const every = (all ?? []).filter((p) => (!tf || p.time >= tf) && (!tt || p.time <= tt));
+  const reprintButton = (p: P) => p.address ? <button className="link" aria-label={`Reprint order ${p.no}`} onClick={() => { setNotice(null); setAgain({ p, label: [{ id: String(p.id), no: p.no, courier_id: p.courier, address: p.address! }] }); }}>Reprint</button> : <span className="soft">Over 30 days</span>;
+  const cols: Col<P>[] = [
+    { key: "no", label: "Order ID", width: "11%", text: (p) => p.no },
+    { key: "name", label: "Name", width: "16%", text: (p) => p.address?.name ?? "Cleared" },
+    { key: "state", label: "State", width: "13%", pick: true, text: (p) => (p.address && stateName(p.address)) || "Cleared" },
+    { key: "day", label: "Date", width: "11%", pick: true, text: (p) => dmy(p.day) },
+    { key: "time", label: "Time", width: "8%", text: (p) => p.time },
+    ...(admin ? [{ key: "by", label: "Printed by", width: "12%", pick: true, text: (p: P) => p.by }] : []),
+    { key: "courier", label: "Courier", width: "11%", pick: true, text: (p) => name(p.courier), cell: (p) => <span className="tag">{name(p.courier)}</span> },
+    { key: "kind", label: "Type", width: "9%", pick: true, text: (p) => (p.re ? "Reprint" : "First print") },
+    { key: "again", label: "Label", width: "9%", plain: true, text: () => "", cell: reprintButton },
+  ];
+  const rows = every.filter((p) => matches(cols, f, q, p)), re = rows.filter((p) => p.re).length;
+  const sums = new Map<string, { id: string; day: string; by: string; n: number; re: number }>();
+  for (const p of every) { const k = p.day + p.by, s = sums.get(k) ?? { id: k, day: p.day, by: p.by, n: 0, re: 0 }; if (p.re) s.re++; else s.n++; sums.set(k, s); }
+  type S = { id: string; day: string; by: string; n: number; re: number };
+  const people = [...sums.values()].sort((x, y) => y.day.localeCompare(x.day) || x.by.localeCompare(y.by));
+  const whoCols: Col<S>[] = [
+    { key: "day", label: "Date", width: "24%", pick: true, text: (s) => dmy(s.day) }, { key: "by", label: "Printed by", width: "30%", pick: true, text: (s) => s.by },
+    { key: "n", label: "Orders", width: "14%", num: true, plain: true, text: (s) => String(s.n) }, { key: "re", label: "Reprints", width: "14%", num: true, plain: true, text: (s) => String(s.re) },
+    { key: "see", label: "Details", width: "18%", plain: true, text: () => "", cell: (s) => <button className="link" aria-label={`See orders by ${s.by} on ${dmy(s.day)}`} onClick={() => { setF({ day: dmy(s.day), by: s.by }); setTab("labels"); }}>See orders</button> },
+  ];
+  const whoShown = people.filter((s) => matches(whoCols, wf, q, s));
   const download = () => {
     const q = (v: string) => `"${(/^[=+\-@]/.test(v) ? "'" + v : v).replace(/"/g, '""')}"`;
     const csv = [["Order ID", "Date", "Time", ...(admin ? ["Printed by"] : []), "Courier", "Payment", "Reprint"], ...rows.map((p) => [p.no, dmy(p.day), p.time, ...(admin ? [p.by] : []), name(p.courier), PAY[p.pay], p.re ? "Yes" : ""])].map((r) => r.map(q).join(",")).join("\r\n");
@@ -48,19 +69,15 @@ export default function Printed({ admin, couriers, version, notice, setNotice }:
 
   if (again) return <><h1>Printed orders</h1><Msg n={notice} /><section className="card"><div className="row between"><div><h2 className="big">Reprint order {again.p.no}</h2><p className="soft">This is counted as a reprint.</p></div><div className="row"><button className="btn" disabled={busy} onClick={() => setAgain(null)}>Back to printed orders</button><button className="btn gold" disabled={busy} onClick={reprint}>{busy ? "Printing…" : "Print label"}</button></div></div><Labels labels={again.label} courier={name} /></section></>;
   return <>
-    <div className="row between"><h1>Printed orders</h1><p><strong style={{ fontSize: 20, fontWeight: 600, color: "var(--maroon)" }}>{rows.length - re}</strong> {rows.length - re === 1 ? "order" : "orders"} printed{re > 0 && `, ${many(re, "reprint")}`}</p></div>
-    <Msg n={notice} />
-    <section className="card" aria-label="Filters"><div className="row">{RANGES.map(([k, l]) => <button key={k} className="chip" aria-pressed={range === k} onClick={() => setRange(k)}>{l}</button>)}</div>
-      <div className="row end">{range === "custom" && <><label className="lab">From date<input className="in" type="date" value={from} max={to} onChange={(e) => setFrom(e.target.value)} /></label><label className="lab">To date<input className="in" type="date" value={to} min={from} onChange={(e) => setTo(e.target.value)} /></label></>}
-        <label className="lab">Start time<input className="in" type="time" value={tf} onChange={(e) => setTf(e.target.value)} /></label><label className="lab">End time<input className="in" type="time" value={tt} onChange={(e) => setTt(e.target.value)} /></label>
-        <label className="lab" style={{ width: 150 }}>Order ID<input className="in" value={no} placeholder="60281" onChange={(e) => setNo(e.target.value)} /></label>
-        <label className="lab" style={{ width: 170 }}>Courier<select className="in" value={cid} onChange={(e) => setCid(Number(e.target.value))}><option value={0}>All couriers</option>{couriers.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</select></label>
-        {admin && <label className="lab" style={{ width: 170 }}>Printed by<select className="in" value={by} onChange={(e) => setBy(e.target.value)}><option value="">Everyone</option>{[...new Set([...people, ...(by ? [by] : [])])].map((p) => <option key={p}>{p}</option>)}</select></label>}
-        <button className="btn" onClick={clear}>Clear filters</button></div></section>
-    {admin && <Fold title="Who printed, by date" open={who} onFlip={() => setWho(!who)}><div><table className="cards"><thead><tr><th>Date</th><th>Printed by</th><th className="num">Orders</th><th className="num">Reprints</th><th>Details</th></tr></thead><tbody>{[...sums.values()].sort((x, y) => y.day.localeCompare(x.day) || x.by.localeCompare(y.by)).map((s) => <tr key={s.day + s.by}><th scope="row">{dmy(s.day)}</th><td data-l="Printed by">{s.by}</td><td data-l="Orders" className="num"><strong>{s.n}</strong></td><td data-l="Reprints" className="num">{s.re}</td><td data-l="Details"><button className="link" aria-label={`See orders by ${s.by} on ${dmy(s.day)}`} onClick={() => { setFrom(s.day); setTo(s.day); setRange("custom"); setBy(s.by); }}>See orders</button></td></tr>)}</tbody></table>{!sums.size && <p className="soft" style={{ padding: 14 }}>Nothing printed for these filters.</p>}</div></Fold>}
-    <section className="card"><div className="row between"><h2>Printed labels</h2><div className="row"><GroupBy on={group} set={setGroup} /><button className="btn" disabled={!rows.length} onClick={download}>Download list</button></div></div>
-      <div className="box">{groups.map(([g, l]) => <div key={g}>{g && <h3 className="group">{g} <span>{many(l.length, "label")}</span></h3>}<table className="cards"><thead><tr><th style={{ width: 64 }}>Done</th><th>Order ID</th><th>Date</th><th>Time</th>{admin && <th>Printed by</th>}<th>Courier</th><th>Payment</th><th>Label</th></tr></thead><tbody>
-        {l.map((p) => <tr key={p.id}><td className="pick" style={{ color: "var(--teal)", fontWeight: 600 }}>✓</td><th scope="row">{p.no}{p.re && " (reprint)"}</th><td data-l="Date" className="nw">{dmy(p.day)}</td><td data-l="Time">{p.time}</td>{admin && <td data-l="Printed by">{p.by}</td>}<td data-l="Courier">{name(p.courier)}</td><td data-l="Payment">{PAY[p.pay]}</td><td data-l="Label">{p.address ? <button className="link" aria-label={`Reprint order ${p.no}`} onClick={() => { setNotice(null); setAgain({ p, label: [{ id: String(p.id), no: p.no, courier_id: p.courier, address: p.address! }] }); }}>Reprint</button> : <span className="soft">Over 30 days old</span>}</td></tr>)}</tbody></table></div>)}
-        {!groups.length && <p className="empty">{all ? "No labels printed for these filters." : "Loading…"}</p>}</div></section>
+    <div className="row between"><h1>Printed orders</h1><p role="status"><strong>{active(f) || q.trim() ? `${rows.length} of ${every.length}` : every.length}</strong> labels: {many(rows.length - re, "order")}{re > 0 && `, ${many(re, "reprint")}`}</p></div>
+    <Msg n={notice} close={() => setNotice(null)} />
+    <div className="fill">
+      <section className="tools" aria-label="Dates and times"><div className="row between"><div className="row">{RANGES.map(([k, l]) => <button key={k} className="chip" aria-pressed={range === k} onClick={() => setRange(k)}>{l}</button>)}</div>
+        <div className="row">{range === "custom" && <><label className="side">From<input className="in" type="date" value={from} max={to} onChange={(e) => setFrom(e.target.value)} /></label><label className="side">To<input className="in" type="date" value={to} min={from} onChange={(e) => setTo(e.target.value)} /></label></>}
+          <label className="side">Start time<input className="in" type="time" value={tf} onChange={(e) => setTf(e.target.value)} /></label><label className="side">End time<input className="in" type="time" value={tt} onChange={(e) => setTt(e.target.value)} /></label><button className="btn" onClick={clear}>Clear</button></div></div></section>
+      <div className="row between">{admin ? <Tabs at={tab} set={setTab} list={[["labels", "Printed labels", every.length], ["who", "Who printed", people.length]]} /> : <h2>Printed labels</h2>}{tab === "labels" && <div className="row"><GroupBy on={group} set={setGroup} /><button className="btn" disabled={!rows.length} onClick={download}>Download list</button></div>}</div>
+      {tab === "who" && admin ? <Table label="Who printed, by date" cols={whoCols} rows={people} shown={whoShown} f={wf} q={q} setF={setWf} empty={<p>Nothing printed for these dates.</p>} />
+        : <Table label="Printed labels" cols={cols} rows={every} shown={rows} f={f} q={q} setF={setF} groupBy={group ? (p) => name(p.courier) : undefined} groups={couriers.map((c) => c.name)} empty={<p>{all ? (every.length ? "No labels match." : "No labels printed for these dates.") : "Loading…"}</p>} />}
+    </div>
   </>;
 }

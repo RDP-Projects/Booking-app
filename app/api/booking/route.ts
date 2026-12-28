@@ -1,7 +1,7 @@
 // The app's server. The browser never sees the Supabase secret key or the Shopify keys.
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { fingerprint, openOrders, ordersById, ordersByNumber, Problem } from "@/lib/shopify";
-import { couriersAllowed, manualReason, MAX_FILE, plain, problems, type Address, type Courier, type Found, type Label, type Order, type Skipped } from "@/lib/orders";
+import { couriersAllowed, FETCH_FUL, FETCH_PAY, manualReason, MAX_FILE, plain, problems, type Address, type Courier, type Found, type Label, type Order, type Skipped } from "@/lib/orders";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
@@ -57,7 +57,7 @@ type Step = (step: number, count?: number) => void;
 const strings = (v: unknown) => (Array.isArray(v) ? v.map(String) : []);
 
 async function start(b: Any, step: Step) {
-  const pay = strings(b.pay), ful = strings(b.ful);
+  const pay = FETCH_PAY.filter((x) => strings(b.pay).includes(x)) as string[], ful = FETCH_FUL.filter((x) => strings(b.ful).includes(x)) as string[];
   step(0);
   const all = await openOrders((n) => step(0, n));
   step(1);

@@ -15,6 +15,21 @@ export const FUL: Record<Ful, string> = { unfulfilled: "Unfulfilled", on_hold: "
 export const FIELDS: [keyof Address, string][] = [["name", "Name"], ["address1", "Address line 1"], ["address2", "Address line 2"], ["city", "City"], ["zip", "Pin code"], ["state", "State"], ["country", "Country"], ["phone", "Phone"]];
 export const MAX_TYPED = 25, MAX_FILE = 100;
 
+// What "Choose orders" can fetch. To bring an option back, remove the // in front of it.
+export const FETCH_PAY: Pay[] = [
+  "paid",
+  // "partial",
+  // "cod",
+  // "pending",
+];
+export const FETCH_FUL: Ful[] = [
+  "unfulfilled",
+  "on_hold",
+  // "in_process",
+  // "partly",
+  // "scheduled",
+];
+
 // Couriers switched off for booking. To bring them back, put // in front of the two names below.
 export const OFF_COURIERS: string[] = [
   "Blue Dart",
@@ -28,7 +43,7 @@ export const couriersAllowed = (pay: Pay, all: Courier[]) => (pay === "paid" ? b
 // Why this order must be booked by hand, or "" when it can be booked here.
 export function manualReason(o: { pay: Pay; address: Address }) {
   const state = blockedState(o.address);
-  if (state) return `${state} is booked manually`;
+  if (state) return `${state} is reserved for Blue Dart and Delhivery`;
   return o.pay !== "paid" && UNPAID_COURIERS.every((n) => OFF_COURIERS.includes(n)) ? `${PAY[o.pay]}: only Blue Dart or Delhivery` : "";
 }
 
