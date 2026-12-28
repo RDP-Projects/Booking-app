@@ -1,0 +1,22 @@
+"use client";
+import { useCallback, useEffect, useState } from "react";
+import { api } from "@/lib/supabase";
+import { errorText, Msg, useBusy, type Notice } from "./ui";
+
+type U = { id: string; name: string; email: string; role: "admin" | "staff"; active: boolean; waiting: boolean };
+export default function Users({ me }: { me: string }) {
+  const [users, setUsers] = useState<U[] | null>(null), [notice, setNotice] = useState<Notice>(null), [link, setLink] = useState<{ name: string; url: string; copied: boolean } | null>(null);
+  const [name, setName] = useState(""), [email, setEmail] = useState(""), [role, setRole] = useState("staff"), { busy, run } = useBusy();
+  const load = useCallback(() => api<{ users: U[] }>({ action: "users" }).then((r) => setUsers(r.users), (e) => { setUsers([]); setNotice({ text: errorText(e), kind: "bad" }); }), []);
+  useEffect(() => { void load(); }, [load]);
+  const show = (who: string, r: { token: string; type: string }) => { setNotice(null); setLink({ name: who, copied: false, url: `${location.origin}/#set-password=${encodeURIComponent(r.token)}&type=${r.type}` }); };
+  const go = (f: () => Promise<void>) => run(async () => { try { await f(); await load(); } catch (e) { setNotice({ text: errorText(e), kind: "bad" }); } });
+  return <><h1>Users</h1><Msg n={notice} />
+    {link && <section className="card" role="status"><div><h2>Password link for {link.name}</h2><p className="soft">Send this to them on WhatsApp or email. They choose their own password with it. It works once, and only for a short time.</p></div>
+      <div className="row"><input className="in" style={{ flex: "1 1 320px", width: "auto" }} readOnly aria-label="Password link" value={link.url} onFocus={(e) => e.target.select()} /><button className="btn main" onClick={() => navigator.clipboard.writeText(link.url).then(() => setLink({ ...link, copied: true }), () => setNotice({ text: "Copy the link by hand.", kind: "warn" }))}>{link.copied ? "Copied" : "Copy link"}</button><button className="btn" onClick={() => setLink(null)}>Close</button></div></section>}
+    <form className="card" onSubmit={(e) => { e.preventDefault(); void go(async () => { const r = await api<{ token: string; type: string }>({ action: "create_user", name, email, role }); show(name.trim(), r); setName(""); setEmail(""); setRole("staff"); }); }}>
+      <div><h2>Create login</h2><p className="soft">You get a link to send them. They choose their own password, and you never see it.</p></div>
+      <div className="row end"><label className="lab" style={{ flex: "1 1 200px" }}>Name<input className="in tall" required maxLength={80} value={name} onChange={(e) => setName(e.target.value)} /></label><label className="lab" style={{ flex: "1 1 260px" }}>Email<input className="in tall" type="email" required value={email} onChange={(e) => setEmail(e.target.value)} /></label><label className="lab" style={{ width: 150 }}>Access<select className="in tall" value={role} onChange={(e) => setRole(e.target.value)}><option value="staff">Staff</option><option value="admin">Admin</option></select></label><button className="btn main lg" disabled={busy}>Create login</button></div></form>
+    <section className="card"><h2>All users</h2><div className="box"><table style={{ minWidth: 860 }}><thead><tr><th>Name</th><th>Email</th><th>Access</th><th>Login</th><th>Change</th></tr></thead><tbody>{users?.map((u) => <tr key={u.id}><th scope="row">{u.name}</th><td>{u.email}</td><td>{u.role === "admin" ? "Admin" : "Staff"}</td><td style={{ fontWeight: 500, color: !u.active ? "var(--soft)" : u.waiting ? "#6b4a00" : "var(--teal)" }}>{!u.active ? "Switched off" : u.waiting ? "Waiting for password" : "Active"}</td>
+      <td><div className="row" style={{ gap: "4px 18px" }}><button className="link" disabled={busy} aria-label={`Get password link for ${u.name}`} onClick={() => go(async () => show(u.name, await api({ action: "password_link", id: u.id })))}>Get password link</button>{u.id !== me && <button className="link" disabled={busy} aria-label={`Switch ${u.active ? "off" : "on"} login for ${u.name}`} onClick={() => go(async () => { await api({ action: "set_active", id: u.id, active: !u.active }); setNotice({ text: `${u.name}'s login is switched ${u.active ? "off" : "on"}.` }); })}>{u.active ? "Switch off" : "Switch on"}</button>}</div></td></tr>)}</tbody></table>{!users && <p style={{ padding: 20 }}>Loading…</p>}</div></section></>;
+}
