@@ -1,7 +1,7 @@
 // The app's server. The browser never sees the Supabase secret key or the Shopify keys.
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { fingerprint, openOrders, ordersById, ordersByNumber, Problem } from "@/lib/shopify";
-import { couriersAllowed, MAX_FILE, plain, problems, type Address, type Courier, type Found, type Label, type Order, type Skipped } from "@/lib/orders";
+import { couriersAllowed, manualReason, MAX_FILE, plain, problems, type Address, type Courier, type Found, type Label, type Order, type Skipped } from "@/lib/orders";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
@@ -34,11 +34,23 @@ async function printedBefore(ids: string[]) {
   }
   return out;
 }
-async function present(orders: Order[], printed: Record<string, { by: string; at: string }>, step: (n: number) => void): Promise<Found[]> {
+// Orders marked as booked by hand. Works as an empty list until 4-manual-bookings.sql is run.
+const noTable = (e: { code?: string } | null) => e?.code === "42P01" || e?.code === "PGRST205";
+async function bookedByHand(ids: string[]) {
+  const out: Record<string, { by: string; at: string }> = {};
+  for (let i = 0; i < ids.length; i += 100) {
+    const { data, error } = await db().from("manual_bookings").select("shopify_order_id, created_at, staff(name)").in("shopify_order_id", ids.slice(i, i + 100));
+    if (noTable(error)) return out;
+    if (error) throw error;
+    for (const r of data as Any[]) out[r.shopify_order_id] = { by: r.staff.name, at: r.created_at };
+  }
+  return out;
+}
+async function present(orders: Order[], printed: Record<string, { by: string; at: string }>, booked: Record<string, { by: string; at: string }>, step: (n: number) => void): Promise<Found[]> {
   step(3);
   const all = await activeCouriers(), map = await couriersFor([...new Set(orders.filter((o) => o.pay === "paid").map((o) => o.address.zip))]);
   step(4);
-  return orders.map(({ id, no, pay, ful, due, address }) => ({ id, no, pay, ful, due, address, courier_id: (pay === "paid" ? map[address.zip] : couriersAllowed(pay, all)[0]?.id) ?? null, printed: printed[id] ?? null, seen: fingerprint({ id, no, pay, ful, due, address }) }));
+  return orders.map(({ id, no, pay, ful, due, address }) => ({ id, no, pay, ful, due, address, courier_id: (pay === "paid" ? map[address.zip] : couriersAllowed(pay, all)[0]?.id) ?? null, printed: printed[id] ?? null, booked: booked[id] ?? null, manual: manualReason({ pay, address }), seen: fingerprint({ id, no, pay, ful, due, address }) }));
 }
 
 type Step = (step: number, count?: number) => void;
@@ -52,8 +64,8 @@ async function start(b: Any, step: Step) {
   const match = all.filter((o) => pay.includes(o.pay) && ful.includes(o.ful));
   step(2);
   const printed = await printedBefore(match.map((o) => o.id));
-  const left = match.filter((o) => !printed[o.id]);
-  return { orders: await present(left, {}, step), already: match.length - left.length, missing: [], refused: [] };
+  const booked = await bookedByHand(match.map((o) => o.id)), left = match.filter((o) => !printed[o.id] && !booked[o.id]);
+  return { orders: await present(left, {}, {}, step), already: match.length - left.length, missing: [], refused: [] };
 }
 async function find(b: Any, step: Step) {
   const ids = [...new Set(strings(b.ids).map((x) => x.trim().replace(/^#/, "")).filter(Boolean))];
@@ -65,7 +77,7 @@ async function find(b: Any, step: Step) {
   const f = await ordersByNumber(ids);
   step(1); step(2);
   const printed = await printedBefore(f.orders.map((o) => o.id));
-  return { orders: await present(f.orders, printed, step), already: 0, missing: f.missing, refused: f.refused };
+  return { orders: await present(f.orders, printed, await bookedByHand(f.orders.map((o) => o.id)), step), already: 0, missing: f.missing, refused: f.refused };
 }
 // Checks the chosen orders against Shopify again, just before labels are made or printed.
 async function check(b: Any) {
@@ -79,6 +91,8 @@ async function check(b: Any) {
     if (!o) { skipped.push({ no: plain(r.no).slice(0, 30), why: "Now cancelled or refunded in Shopify" }); continue; }
     if (fingerprint(o) !== r.seen) { skipped.push({ no: o.no, why: "Changed in Shopify after you loaded it. Start booking again" }); continue; }
     const address = Object.fromEntries(Object.keys(o.address).map((k) => [k, plain(r.address?.[k]).slice(0, 200)])) as Address;
+    const hand = manualReason(o) || manualReason({ pay: o.pay, address });
+    if (hand) { skipped.push({ no: o.no, why: `Book manually. ${hand}` }); continue; }
     const courier_id = couriersAllowed(o.pay, couriers).find((c) => c.id === Number(r.courier_id))?.id ?? null, bad = problems(address, courier_id);
     if (bad.length || !courier_id) skipped.push({ no: o.no, why: bad.join(". ") });
     else ready.push({ id: o.id, no: o.no, pay: o.pay, ful: o.ful, due: o.due, address, courier_id, reprint: r.reprint === true });
@@ -101,6 +115,24 @@ const actions: Record<string, (b: Any, me: Me) => Promise<unknown>> = {
     if (error) throw error;
     for (const o of ready) if (data.already_printed.includes(o.id)) skipped.push({ no: o.no, why: "Already printed by someone else" });
     return { labels: ready.filter((o) => data.printed.includes(o.id)).map(label), skipped };
+  },
+  // Remembers orders that were booked by hand: { ids }
+  async mark_manual(b, me) {
+    const ids = strings(b.ids).slice(0, 500);
+    if (!ids.length) throw new Problem("Select at least one order.");
+    const live = [...(await ordersById(ids)).values()].filter((o) => manualReason(o));
+    const { error } = await db().from("manual_bookings").upsert(live.map((o) => ({ shopify_order_id: o.id, order_no: o.no, staff_id: me.id })), { onConflict: "shopify_order_id", ignoreDuplicates: true });
+    if (noTable(error)) throw new Problem("Run 4-manual-bookings.sql in Supabase first, then try again.");
+    if (error) throw error;
+    return { done: live.map((o) => o.id) };
+  },
+  async undo_manual(b, me) {
+    let q = db().from("manual_bookings").delete().eq("shopify_order_id", String(b.id));
+    if (me.role !== "admin") q = q.eq("staff_id", me.id);
+    const { data, error } = await q.select("shopify_order_id");
+    if (error) throw error;
+    if (!data.length) throw new Problem("Only the person who marked it, or an admin, can undo this.", 403);
+    return { ok: true };
   },
   // Prints a saved label again: { id } is the row in printed_orders
   async reprint(b, me) {

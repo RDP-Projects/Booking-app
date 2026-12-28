@@ -13,7 +13,7 @@ export function Msg({ n }: { n: Notice }) {
   return <div className={"msg " + (n.kind ?? "")} role={n.kind === "bad" ? "alert" : "status"}>{n.text}{n.link && <> <a href={n.link} target="_blank" rel="noreferrer">Open the PDF</a></>}{!!n.list?.length && <ul>{n.list.map((x) => <li key={x}>{x}</li>)}</ul>}</div>;
 }
 export function Fold({ title, line, open, onFlip, children }: { title: string; line?: string; open: boolean; onFlip: () => void; children: React.ReactNode }) {
-  return <section className="card fold"><div className="bar"><div><h2>{title}</h2>{line && <p className="soft">{line}</p>}</div><button className="btn" onClick={onFlip} aria-expanded={open} aria-label={`${open ? "Collapse" : "Expand"} ${title}`}>{open ? "Collapse" : "Expand"}</button></div>{open && <div className="body">{children}</div>}</section>;
+  return <section className="card fold"><div className="bar"><div style={{ flex: "1 1 0", minWidth: 0 }}><h2>{title}</h2>{line && <p className="soft">{line}</p>}</div><button className="btn" onClick={onFlip} aria-expanded={open} aria-label={`${open ? "Collapse" : "Expand"} ${title}`}>{open ? "Collapse" : "Expand"}</button></div>{open && <div className="body">{children}</div>}</section>;
 }
 export const GroupBy = ({ on, set }: { on: boolean; set: (v: boolean) => void }) => <label className="chip"><input type="checkbox" checked={on} onChange={(e) => set(e.target.checked)} />Group by courier</label>;
 export function useBusy() {

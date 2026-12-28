@@ -1,9 +1,11 @@
 // Shared by the browser and the server.
+import { blockedState } from "./states";
+
 export type Address = { name: string; address1: string; address2: string; city: string; state: string; zip: string; country: string; phone: string };
 export type Pay = "paid" | "partial" | "cod" | "pending";
 export type Ful = "unfulfilled" | "on_hold" | "in_process" | "partly" | "scheduled" | "fulfilled";
 export type Order = { id: string; no: string; pay: Pay; ful: Ful; due: number; address: Address };
-export type Found = Order & { courier_id: number | null; seen: string; printed: { by: string; at: string } | null };
+export type Found = Order & { courier_id: number | null; seen: string; printed: { by: string; at: string } | null; manual: string; booked: { by: string; at: string } | null };
 export type Label = { id: string; no: string; courier_id: number; address: Address };
 export type Skipped = { no: string; why: string };
 export type Courier = { id: number; name: string };
@@ -13,9 +15,22 @@ export const FUL: Record<Ful, string> = { unfulfilled: "Unfulfilled", on_hold: "
 export const FIELDS: [keyof Address, string][] = [["name", "Name"], ["address1", "Address line 1"], ["address2", "Address line 2"], ["city", "City"], ["zip", "Pin code"], ["state", "State"], ["country", "Country"], ["phone", "Phone"]];
 export const MAX_TYPED = 25, MAX_FILE = 100;
 
+// Couriers switched off for booking. To bring them back, put // in front of the two names below.
+export const OFF_COURIERS: string[] = [
+  "Blue Dart",
+  "Delhivery",
+];
+export const bookable = (all: Courier[]) => all.filter((c) => !OFF_COURIERS.includes(c.name));
+
 // COD, payment pending and partially paid orders use only these two, in this order. Paid orders use the pin code master.
 export const UNPAID_COURIERS = ["Blue Dart", "Delhivery"];
-export const couriersAllowed = (pay: Pay, all: Courier[]) => (pay === "paid" ? all : UNPAID_COURIERS.flatMap((n) => all.filter((c) => c.name === n)));
+export const couriersAllowed = (pay: Pay, all: Courier[]) => (pay === "paid" ? bookable(all) : UNPAID_COURIERS.flatMap((n) => bookable(all).filter((c) => c.name === n)));
+// Why this order must be booked by hand, or "" when it can be booked here.
+export function manualReason(o: { pay: Pay; address: Address }) {
+  const state = blockedState(o.address);
+  if (state) return `${state} is booked manually`;
+  return o.pay !== "paid" && UNPAID_COURIERS.every((n) => OFF_COURIERS.includes(n)) ? `${PAY[o.pay]}: only Blue Dart or Delhivery` : "";
+}
 
 export const splitIds = (text: string) => [...new Set(text.split(/[\s,;]+/).map((x) => x.replace(/^#/, "")).filter(Boolean))];
 
