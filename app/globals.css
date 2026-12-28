@@ -46,3 +46,4 @@ dialog{border:0;border-radius:16px;padding:clamp(1rem,3vw,1.6rem);width:min(720p
 @media(max-height:680px) and (min-width:721px){:root{--nav:56px}header.nav{padding-top:3px;padding-bottom:3px}.tools{position:static}.go svg{height:64px}.login .brand svg{display:none}}
 @media(max-height:480px){header.nav,.foot,.go{position:static}}
 @media(prefers-reduced-motion:reduce){.spin{animation:none}.prog i{transition:none}}
+@media(max-width:360px){.opts{padding:.75rem}.tile{padding:.3rem .5rem;gap:7px}.tile strong{font-size:.9375rem}}
