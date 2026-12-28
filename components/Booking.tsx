@@ -10,7 +10,7 @@ import { Pick } from "./Pick";
 // auto: the 1st choice from the pin code list. first: the courier the order got first. When the courier is something else, that is an override.
 type Row = Found & { on: boolean; first: number | null; auto: number | null };
 const row = (o: Found): Row => ({ ...o, on: false, first: o.courier_id, auto: o.courier_id });
-type Result = { orders: Found[]; missing: string[]; refused: string[] };
+type Result = { orders: Found[]; note: string; missing: string[]; refused: string[] };
 const ABOUT: Partial<Record<Pay | Ful, string>> = { paid: "Full amount received", partial: "Some amount still due", cod: "Pay on delivery", pending: "Not received yet", unfulfilled: "Not sent yet", on_hold: "Stopped in Shopify", in_process: "Work has started", partly: "Some items sent", scheduled: "To be sent later" };
 const NONE = "Not set";
 const flip = <T,>(l: T[], v: T) => (l.includes(v) ? l.filter((x) => x !== v) : [...l, v]);
@@ -88,6 +88,7 @@ export default function Booking({ couriers: everyCourier, q, clearSearch, onPrin
         const r = await apiSteps<Result>(body, (n, count) => setStep((s) => ({ ...s, n, count: count ?? s.count })));
         byHand = r.orders.filter((o) => o.manual && !o.booked && !o.printed);
         setRows(r.orders.filter((o) => !o.manual && !o.printed).map(row)); setGone(r.orders.filter((o) => o.printed).map(row)); setHand(r.orders.filter((o) => o.manual && !o.printed).map(row));
+        if (r.note) setNotice({ text: r.note, kind: "warn" });
         lost = [...r.missing.map((x) => `${x}: not found in Shopify`), ...r.refused.map((x) => `${x}: cancelled or refunded`)];
         setStage(manual && !r.orders.length ? "start" : "found");
       } catch (e) { setNotice({ text: errorText(e), kind: "bad" }); setStage("start"); }

@@ -35,6 +35,21 @@ async function couriersFor(pins: string[]) {
   return out;
 }
 
+// The first time, the list is empty, so the sheet is read by itself. Gives back a message for the user when that did not work.
+async function fillPins() {
+  const { data, error } = await db().from("pincodes").select("pin").limit(1);
+  if (noTable(error)) return NEED6;
+  if (error) throw error;
+  if (data.length) return "";
+  try {
+    const { data: s } = await db().from("settings").select("key, value");
+    const link = (s as Any[] | null)?.find((x) => x.key === "pincode_sheet")?.value;
+    if (!link) throw new Problem("No sheet link is saved.");
+    await savePins(await sheetRows(link), link);
+    return "";
+  } catch (e) { return `The pin code list is empty, so no courier was filled in. ${readable(e).error} An admin can load it on the Pin codes page.`; }
+}
+
 type Seen = Record<string, { by: string; at: string }>;
 type Hand = Record<string, { by: string; at: string; service: string }>;
 async function printedBefore(ids: string[], me: Me) {
@@ -85,8 +100,8 @@ async function start(b: Any, step: Step, me: Me) {
   const match = all.filter((o) => pay.includes(o.pay) && ful.includes(o.ful));
   step(2);
   const printed = await printedBefore(match.map((o) => o.id), me);
-  const booked = await bookedByHand(match.map((o) => o.id), me), left = match.filter((o) => !printed[o.id] && !booked[o.id]);
-  return { orders: await present(left, {}, {}, step), missing: [], refused: [] };
+  const note = await fillPins(), booked = await bookedByHand(match.map((o) => o.id), me), left = match.filter((o) => !printed[o.id] && !booked[o.id]);
+  return { orders: await present(left, {}, {}, step), note, missing: [], refused: [] };
 }
 async function find(b: Any, step: Step, me: Me) {
   const ids = [...new Set(strings(b.ids).map((x) => x.trim().replace(/^#/, "")).filter(Boolean))];
@@ -97,8 +112,8 @@ async function find(b: Any, step: Step, me: Me) {
   step(0);
   const f = await ordersByNumber(ids);
   step(1); step(2);
-  const all = f.orders.map((o) => o.id);
-  return { orders: await present(f.orders, await printedBefore(all, me), await bookedByHand(all, me), step), missing: f.missing, refused: f.refused };
+  const all = f.orders.map((o) => o.id), note = await fillPins();
+  return { orders: await present(f.orders, await printedBefore(all, me), await bookedByHand(all, me), step), note, missing: f.missing, refused: f.refused };
 }
 // Checks the chosen orders against Shopify again, just before labels are made or printed.
 async function check(b: Any) {
@@ -190,6 +205,15 @@ async function sheetRows(link: string) {
   }
   throw new Problem("The sheet could not be opened. Share it as \"Anyone with the link: Viewer\", or upload it as an Excel file.");
 }
+async function savePins(rows: unknown[][], link: string) {
+  const read = readPins(rows, await activeCouriers());
+  if (!read) throw new Problem("The first row must have a Pincode column and a 1st Choice column. Open the correct tab in the sheet, then copy its link.");
+  if (!read.pins.length) throw new Problem("No correct pin codes were found, so the old list was kept.");
+  const { error } = await db().rpc("save_pincodes", { p_pins: read.pins, p_sheet: link });
+  if (error?.code === "PGRST202") throw new Problem(NEED6);
+  if (error) throw error;
+  return read.report;
+}
 const adminActions: typeof actions = {
   async pins_info() {
     const { count, error } = await db().from("pincodes").select("pin", { count: "exact", head: true });
@@ -202,13 +226,7 @@ const adminActions: typeof actions = {
   // Reads the Google Sheet ({ link }) or an uploaded file ({ rows }) and replaces the saved list.
   async pins_save(b) {
     const link = Array.isArray(b.rows) ? "" : String(b.link ?? "").trim(), rows = Array.isArray(b.rows) ? (b.rows as unknown[]).filter(Array.isArray) as unknown[][] : await sheetRows(link);
-    const read = readPins(rows, await activeCouriers());
-    if (!read) throw new Problem("The first row must have a Pincode column and a 1st Choice column. Open the correct tab in the sheet, then copy its link.");
-    if (!read.pins.length) throw new Problem("No correct pin codes were found, so the old list was kept.");
-    const { error } = await db().rpc("save_pincodes", { p_pins: read.pins, p_sheet: link });
-    if (error?.code === "PGRST202") throw new Problem(NEED6);
-    if (error) throw error;
-    return { report: read.report };
+    return { report: await savePins(rows, link) };
   },
   async pin_check(b) {
     const { data, error } = await db().from("pincodes").select("pin, choices, no_service").eq("pin", String(b.pin)).maybeSingle();
