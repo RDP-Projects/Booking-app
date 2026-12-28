@@ -2,7 +2,7 @@
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { fingerprint, openOrders, ordersById, ordersByNumber, Problem } from "@/lib/shopify";
 import { csvRows, readPins } from "@/lib/pins";
-import { abroad, couriersAllowed, FETCH_FUL, FETCH_PAY, HAND_SERVICES, manualReason, MAX_FILE, plain, problems, type Address, type Courier, type Found, type Label, type Order, type Skipped, WORLD } from "@/lib/orders";
+import { abroad, couriersAllowed, FETCH_FUL, FETCH_PAY, FIRST_DAY, FUL, HAND_SERVICES, manualReason, MAX_FILE, PAY, plain, problems, type Address, type Courier, type Found, type Label, type Order, type Skipped, WORLD } from "@/lib/orders";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
@@ -91,17 +91,26 @@ const strings = (v: unknown) => (Array.isArray(v) ? v.map(String) : []);
 
 const day = (v: unknown) => { const s = String(v ?? ""); if (s && (!/^\d{4}-\d{2}-\d{2}$/.test(s) || isNaN(Date.parse(s)))) throw new Problem("Choose a correct date."); return s; };
 async function start(b: Any, step: Step, me: Me) {
-  const from = day(b.from), to = day(b.to);
-  if (from && to && from > to) throw new Problem("The From date must not be after the To date.");
+  const asked = day(b.from), from = asked > FIRST_DAY ? asked : FIRST_DAY, to = day(b.to);
+  if (to && from > to) throw new Problem(asked > to ? "The From date must not be after the To date." : "Choose dates from 1 December 2026 onwards.");
   const pay = FETCH_PAY.filter((x) => strings(b.pay).includes(x)) as string[], ful = FETCH_FUL.filter((x) => strings(b.ful).includes(x)) as string[];
   step(0);
-  const all = await openOrders((n) => step(0, n), from, to);
+  const { orders: all, dropped } = await openOrders((n) => step(0, n), from, to);
   step(1);
   const match = all.filter((o) => pay.includes(o.pay) && ful.includes(o.ful));
   step(2);
   const printed = await printedBefore(match.map((o) => o.id), me);
   const note = await fillPins(), booked = await bookedByHand(match.map((o) => o.id), me), left = match.filter((o) => !printed[o.id] && !booked[o.id]);
-  return { orders: await present(left, {}, {}, step), note, missing: [], refused: [] };
+  // Every order Shopify gave that is not on the screen, with the reason, so the two counts can be compared.
+  const why = new Map<string, string[]>(), out = (reason: string, no: string) => why.set(reason, [...(why.get(reason) ?? []), no]);
+  for (const o of all) {
+    if (!pay.includes(o.pay)) out(PAY[o.pay], o.no);
+    else if (!ful.includes(o.ful)) out(`${FUL[o.ful]} in Shopify`, o.no);
+    else if (printed[o.id]) out("Label already printed", o.no);
+    else if (booked[o.id]) out("Already booked manually", o.no);
+  }
+  for (const d of dropped) out(d.why, d.no);
+  return { orders: await present(left, {}, {}, step), total: all.length + dropped.length, left: [...why].map(([w, nos]) => ({ why: w, nos })), note, missing: [], refused: [] };
 }
 async function find(b: Any, step: Step, me: Me) {
   const ids = [...new Set(strings(b.ids).map((x) => x.trim().replace(/^#/, "")).filter(Boolean))];

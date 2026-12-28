@@ -1,7 +1,7 @@
 "use client";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api, apiSteps } from "@/lib/supabase";
-import { abroad, bookable, couriersAllowed, FETCH_FUL, FETCH_PAY, FIELDS, FUL, MAX_FILE, MAX_TYPED, manualReason, PAY, problems, region, servicesFor, splitIds, WORLD, type Address, type Courier, type Ful, type Found, type Label, type Pay, type Skipped } from "@/lib/orders";
+import { abroad, bookable, couriersAllowed, FETCH_FUL, FETCH_PAY, FIELDS, FIRST_DAY, FUL, MAX_FILE, MAX_TYPED, manualReason, PAY, problems, region, servicesFor, splitIds, WORLD, type Address, type Courier, type Ful, type Found, type Label, type LeftOut, type Pay, type Skipped } from "@/lib/orders";
 import { ago, dateError, Dates, days, dmy, errorText, Fold, GroupBy, isoDay, many, Modal, Msg, Parcels, RANGES, toTop, useAsk, useBusy, type Notice, type Range } from "./ui";
 import { active, matches, Table, Tabs, type Col, type Filters } from "./Table";
 import { Labels, printLabels, readyText } from "./Strip";
@@ -10,7 +10,7 @@ import { Pick } from "./Pick";
 // auto: the 1st choice from the pin code list. first: the courier the order got first. When the courier is something else, that is an override.
 type Row = Found & { on: boolean; first: number | null; auto: number | null };
 const row = (o: Found): Row => ({ ...o, on: false, first: o.courier_id, auto: o.courier_id });
-type Result = { orders: Found[]; note: string; missing: string[]; refused: string[] };
+type Result = { orders: Found[]; note: string; total?: number; left?: LeftOut[]; missing: string[]; refused: string[] };
 const ABOUT: Partial<Record<Pay | Ful, string>> = { paid: "Full amount received", partial: "Some amount still due", cod: "Pay on delivery", pending: "Not received yet", unfulfilled: "Not sent yet", on_hold: "Stopped in Shopify", in_process: "Work has started", partly: "Some items sent", scheduled: "To be sent later" };
 const NONE = "Not set";
 const flip = <T,>(l: T[], v: T) => (l.includes(v) ? l.filter((x) => x !== v) : [...l, v]);
@@ -25,7 +25,7 @@ export default function Booking({ couriers: everyCourier, q, clearSearch, onPrin
   const [pay, setPay] = useState<Pay[]>(["paid"]), [ful, setFul] = useState<Ful[]>(["unfulfilled"]), [range, setRange] = useState<Range>("any"), [from, setFrom] = useState(ago(6)), [to, setTo] = useState(ago(0)), [typed, setTyped] = useState(""), [file, setFile] = useState<{ name: string; ids: string[] } | null>(null), [fileBad, setFileBad] = useState("");
   const [stage, setStage] = useState<"start" | "fetch" | "found" | "preview" | "ready">("start"), [step, setStep] = useState({ n: 0, count: 0, manual: false });
   const [rows, setRows] = useState<Row[]>([]), [gone, setGone] = useState<Row[]>([]), [seen, setSeen] = useState<Row[]>([]), [f, setFilters] = useState<Filters>({}), [hf, setHf] = useState<Filters>({}), [tab, setTab] = useState("print"), [group, setGroup] = useState(false), [labels, setLabels] = useState<Label[]>([]), [notice, setNotice] = useState<Notice>(null);
-  const [edit, setEdit] = useState<{ r: Row; a: Address; c: number | null } | null>(null), editBox = useRef<HTMLDialogElement>(null), chooseBox = useRef<HTMLDialogElement>(null), manualBox = useRef<HTMLDialogElement>(null), markBox = useRef<HTMLDialogElement>(null), tile = useRef<HTMLElement>(null), [service, setService] = useState(""), [editBad, setEditBad] = useState<string[]>([]), pickBox = useRef<HTMLDialogElement>(null);
+  const [edit, setEdit] = useState<{ r: Row; a: Address; c: number | null } | null>(null), editBox = useRef<HTMLDialogElement>(null), chooseBox = useRef<HTMLDialogElement>(null), manualBox = useRef<HTMLDialogElement>(null), markBox = useRef<HTMLDialogElement>(null), tile = useRef<HTMLElement>(null), [service, setService] = useState(""), [editBad, setEditBad] = useState<string[]>([]), pickBox = useRef<HTMLDialogElement>(null), leftBox = useRef<HTMLDialogElement>(null), [tally, setTally] = useState<{ total: number; print: number; hand: number; left: LeftOut[] } | null>(null);
   const [ask, askBox] = useAsk(), { busy, run } = useBusy();
   const name = useMemo(() => { const m = new Map(everyCourier.map((c) => [c.id, c.name])); return (id: number) => m.get(id) ?? ""; }, [everyCourier]);
   useEffect(() => { if (!rows.length) return; const f = (e: BeforeUnloadEvent) => e.preventDefault(); addEventListener("beforeunload", f); return () => removeEventListener("beforeunload", f); }, [rows.length]);
@@ -83,11 +83,12 @@ export default function Booking({ couriers: everyCourier, q, clearSearch, onPrin
     box.current?.close();
     let byHand: Found[] = [], lost: string[] = [];
     await run(async () => {
-      setNotice(null); setRows([]); setGone([]); setHand([]); setLabels([]); setFilters({}); setHf({}); setTab("print"); clearSearch(); setStep({ n: 0, count: 0, manual }); setStage("fetch");
+      setNotice(null); setTally(null); setRows([]); setGone([]); setHand([]); setLabels([]); setFilters({}); setHf({}); setTab("print"); clearSearch(); setStep({ n: 0, count: 0, manual }); setStage("fetch");
       try {
         const r = await apiSteps<Result>(body, (n, count) => setStep((s) => ({ ...s, n, count: count ?? s.count })));
         byHand = r.orders.filter((o) => o.manual && !o.booked && !o.printed);
         setRows(r.orders.filter((o) => !o.manual && !o.printed).map(row)); setGone(r.orders.filter((o) => o.printed).map(row)); setHand(r.orders.filter((o) => o.manual && !o.printed).map(row));
+        if (r.left) setTally({ total: r.total!, hand: r.orders.filter((o) => o.manual).length, print: r.orders.filter((o) => !o.manual).length, left: r.left });
         if (r.note) setNotice({ text: r.note, kind: "warn" });
         lost = [...r.missing.map((x) => `${x}: not found in Shopify`), ...r.refused.map((x) => `${x}: cancelled or refunded`)];
         setStage(manual && !r.orders.length ? "start" : "found");
@@ -200,18 +201,20 @@ export default function Booking({ couriers: everyCourier, q, clearSearch, onPrin
   const none = rows.filter((r) => !r.courier_id).length, off = busy || stage === "fetch", filtered = active(f) || !!q.trim();
   const reset = () => { setF({}); clearSearch(); };   // also unticks what a dropdown ticked
 
-  const [day1, day2] = days(range, from, to), badDate = range === "custom" ? dateError(from, to) : "";
+  const [day1, day2] = days(range, from, to), badDate = range === "custom" ? dateError(from, to) || (from < FIRST_DAY ? `Choose dates from ${dmy(FIRST_DAY)} onwards. Older orders can be fetched by order ID.` : "") : "";
   const words = pay.length && ful.length ? [...pay.map((p) => PAY[p]), ...ful.map((f) => FUL[f])].join(" + ") : "Tick a payment type and an order status";
   const choose = <div className="choose"><div className="opts">
     <fieldset><legend>Payment</legend><div className="tiles">{FETCH_PAY.map((k) => <label className="tile" key={k}><input type="checkbox" checked={pay.includes(k)} onChange={() => { if (FETCH_PAY.length > 1) setPay(flip(pay, k)); }} /><span><strong>{PAY[k]}</strong><small>{ABOUT[k]}</small></span></label>)}</div></fieldset>
     <fieldset><legend>Order status</legend><div className="tiles">{FETCH_FUL.map((k) => <label className="tile" key={k}><input type="checkbox" checked={ful.includes(k)} onChange={() => setFul(flip(ful, k))} /><span><strong>{FUL[k]}</strong><small>{ABOUT[k]}</small></span></label>)}</div></fieldset>
-    <fieldset><legend>Order date in Shopify</legend><div className="row">{RANGES.map(([k, l]) => <button key={k} type="button" className="chip" aria-pressed={range === k} onClick={() => setRange(k)}>{l}</button>)}</div>{range === "custom" && <div className="row" style={{ marginTop: 10 }}><Dates from={from} to={to} setFrom={setFrom} setTo={setTo} bad={!!badDate} /></div>}{badDate && <p className="no" role="alert" style={{ marginTop: 6 }}>{badDate}</p>}</fieldset></div>
-    <div className="go"><Parcels /><p>{words}<br />{range === "any" ? "Any date" : badDate ? "Check the dates" : day1 === day2 ? dmy(day1) : `${dmy(day1)} to ${dmy(day2)}`}</p><button className="btn main" disabled={off || !pay.length || !ful.length || !!badDate} onClick={() => fetchOrders({ action: "start", pay, ful, from: day1, to: day2 }, false, chooseBox)}>Start booking</button></div></div>;
+    <fieldset><legend>Order date in Shopify</legend><div className="row">{RANGES.map(([k, l]) => <button key={k} type="button" className="chip" aria-pressed={range === k} onClick={() => setRange(k)}>{l}</button>)}</div>{range === "custom" && <div className="row" style={{ marginTop: 10 }}><Dates from={from} to={to} setFrom={setFrom} setTo={setTo} bad={!!badDate} min={FIRST_DAY} /></div>}{badDate && <p className="no" role="alert" style={{ marginTop: 6 }}>{badDate}</p>}</fieldset></div>
+    <div className="go"><Parcels /><p>{words}<br />{badDate ? "Check the dates" : day1 === day2 ? dmy(day1) : `${dmy(day1)} to ${dmy(day2)}`}</p><button className="btn main" disabled={off || !pay.length || !ful.length || !!badDate} onClick={() => fetchOrders({ action: "start", pay, ful, from: day1, to: day2 }, false, chooseBox)}>Start booking</button></div></div>;
   const manual = <div className="manual">
     <div className="drop" onDragOver={(e) => e.preventDefault()} onDrop={(e) => { e.preventDefault(); void pickFile(e.dataTransfer.files[0]); }}><strong>{file ? file.name : "Upload Excel"}</strong><small>{file ? many(file.ids.length, "order ID") + " found" : `One order ID in each row, up to ${MAX_FILE}`}</small><label className="btn" htmlFor="xl">Choose file</label><input id="xl" className="sr" type="file" accept=".xlsx,.csv" onChange={(e) => { void pickFile(e.target.files?.[0]); e.target.value = ""; }} /><a href="/sample-order-ids.xlsx" download>Download sample file</a></div>
     <div className="typed"><label className="lab">Order IDs, with spaces or commas<textarea id="ids" className="in" rows={3} placeholder="60281, 60285 60288" value={typed} onChange={(e) => { setTyped(e.target.value); setFile(null); setFileBad(""); }} /></label>
       {fileBad && <Msg n={{ text: fileBad, kind: "bad" }} />}
       <div className="row between"><small role="status" style={tooMany ? { color: "#8a1a09" } : undefined}>{tooMany ? `${ids.length} order IDs. Only ${limit} are allowed at a time.` : `${ids.length} of ${limit} order IDs`}</small><button className="btn main" disabled={off || !ids.length || tooMany} onClick={() => fetchOrders({ action: "find", ids }, true, manualBox)}>Find orders</button></div></div></div>;
+  const missed = tally ? tally.left.reduce((n, l) => n + l.nos.length, 0) : 0;
+  const leftLink = tally && missed > 0 && <button className="link" onClick={() => leftBox.current!.showModal()}>{missed} left out of {tally.total}. See why</button>;
   const landing = stage === "start", MANUAL = "Upload an Excel file, or type the order IDs. Payment and order status are not used here.";
 
   return <>
@@ -226,8 +229,8 @@ export default function Booking({ couriers: everyCourier, q, clearSearch, onPrin
       <section ref={tile} className="tools split" aria-label="Orders and couriers">
         <div className="row between"><div className="row"><Tabs at={tab} set={setTab} list={[["print", "To print", rows.length], ["hand", "Book manually", hand.filter((r) => !r.booked).length]]} />
           {tab === "print" && <><button className="chip" aria-pressed={!f.courier} onClick={() => setF({ ...f, courier: "" })}>All {rows.length}</button>{none > 0 && <button className="chip" aria-pressed={f.courier === NONE} onClick={() => setF({ ...f, courier: f.courier === NONE ? "" : NONE })}>No courier {none}</button>}{kinds(rows).map(({ c, n }) => <button key={c.id} className="chip" aria-pressed={f.courier === c.name} onClick={() => setF({ ...f, courier: f.courier === c.name ? "" : c.name })}>{c.name} {n}</button>)}</>}</div>
-          {tab === "print" ? <GroupBy on={group} set={setGroup} /> : <p className="soft">Book these with the service shown, then tick them.</p>}</div>
-        {tab === "print" && <div className="row between"><div className="row"><p role="status"><strong>{filtered ? `${shown.length} of ${many(rows.length, "order")}` : many(rows.length, "order")}</strong>, {sel.length} selected</p>{filtered && <button className="link" onClick={reset}>Clear filters</button>}</div>
+          {tab === "print" ? <GroupBy on={group} set={setGroup} /> : <div className="row"><p className="soft">Book these with the service shown, then tick them.</p>{leftLink}</div>}</div>
+        {tab === "print" && <div className="row between"><div className="row"><p role="status"><strong>{filtered ? `${shown.length} of ${many(rows.length, "order")}` : many(rows.length, "order")}</strong>, {sel.length} selected</p>{filtered && <button className="link" onClick={reset}>Clear filters</button>}{leftLink}</div>
           <div className="row"><button className="btn main" disabled={!sel.length} onClick={openPicker}>{kinds(sel).length ? "Override courier" : "Set courier"}</button><button className="btn" disabled={!sel.some((r) => r.courier_id)} onClick={() => removeCourier(sel, "Remove courier from the selected orders?")}>Remove from selected</button><button className="btn" disabled={none === rows.length} onClick={() => removeCourier(rows, "Clear the courier for all orders?")}>Clear for all</button></div></div>}
       </section>
       {tab === "print" ? <>
@@ -246,6 +249,8 @@ export default function Booking({ couriers: everyCourier, q, clearSearch, onPrin
 
     <Modal box={chooseBox} title="Choose orders" line="Only paid orders are fetched. Choose the order status and date.">{!landing && choose}</Modal>
     <Modal box={manualBox} title="Fetch orders manually" line={MANUAL}>{!landing && manual}</Modal>
+    <Modal box={leftBox} title={`Shopify gave ${many(tally?.total ?? 0, "order")}`} line="Every open order for the dates you chose, and where it is now.">{tally && <><ul className="tally"><li><strong>To print</strong><b>{tally.print}</b></li><li><strong>Book manually</strong><b>{tally.hand}</b></li>{tally.left.map((l) => <li key={l.why}><div><strong>Left out: {l.why}</strong><p className="soft">{l.nos.join(", ")}</p></div><b>{l.nos.length}</b></li>)}</ul>
+      <p className="soft">To use a left out order, copy its ID and press Fetch orders manually. For On hold orders, tick On hold in Choose orders.</p></>}</Modal>
     <Modal box={markBox} title={`Which service did you use for ${many(toMark.length, "order")}?`} line="Do this only after you have booked them. They will not come up in the next booking.">
       {home.length > 0 && <fieldset><legend>{world.length ? `In India: ${home.map((r) => r.no).join(", ")}` : home.map((r) => r.no).join(", ")}</legend><div className="tiles">{servicesFor(home[0].address).map((s) => <label className="tile" key={s}><input type="radio" name="service" checked={service === s} onChange={() => setService(s)} /><span><strong>{s}</strong></span></label>)}</div></fieldset>}
       {world.length > 0 && <fieldset><legend>Outside India: {world.map((r) => r.no).join(", ")}</legend><div className="tiles"><label className="tile"><input type="radio" name="world" checked readOnly /><span><strong>{WORLD}</strong><small>The only service for parcels outside India</small></span></label></div></fieldset>}

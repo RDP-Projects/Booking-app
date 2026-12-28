@@ -75,15 +75,20 @@ const IST = 5.5 * 36e5, istDay = (iso: string) => new Date(Date.parse(iso) + IST
 export async function openOrders(onPage: (count: number) => void, from = "", to = "") {
   const at = (day: string, add: number) => new Date(Date.parse(day + "T00:00:00Z") + add * 864e5 - IST).toISOString().slice(0, 19) + "Z";
   const q = "status:open AND NOT fulfillment_status:fulfilled" + (from ? ` AND created_at:>='${at(from, 0)}'` : "") + (to ? ` AND created_at:<'${at(to, 1)}'` : "");
-  const out: Order[] = [];
+  const out: Order[] = [], dropped: { no: string; why: string }[] = [], inside = (iso: string) => (!from || istDay(iso) >= from) && (!to || istDay(iso) <= to);
   for (let after: string | null = null, more = true; more;) {
     const d = (await gql(`query($c:String,$q:String){orders(first:100,after:$c,query:$q,sortKey:CREATED_AT){pageInfo{hasNextPage endCursor} nodes{${FIELDS}}}}`,
-      { c: after, q })).orders as { nodes: unknown[]; pageInfo: { hasNextPage: boolean; endCursor: string | null } };
-    for (const n of d.nodes) { const o = simple(n); if (o && !o.closed && o.ful !== "fulfilled" && (!from || istDay(o.created) >= from) && (!to || istDay(o.created) <= to)) out.push(o); }
+      { c: after, q })).orders as { nodes: { name: string; createdAt: string }[]; pageInfo: { hasNextPage: boolean; endCursor: string | null } };
+    for (const n of d.nodes) {
+      if (!inside(n.createdAt)) continue;
+      const o = simple(n);
+      if (o && !o.closed && o.ful !== "fulfilled") out.push(o);
+      else dropped.push({ no: n.name.replace(/^#/, ""), why: !o ? "Cancelled, refunded or restocked" : o.closed ? "Archived in Shopify" : "Already fulfilled" });
+    }
     onPage(out.length);
     more = d.pageInfo.hasNextPage; after = d.pageInfo.endCursor;
   }
-  return out;
+  return { orders: out, dropped };
 }
 export async function ordersByNumber(numbers: string[]) {
   const orders: Order[] = [], missing: string[] = [], refused: string[] = [];

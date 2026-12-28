@@ -13,6 +13,9 @@ export type Courier = { id: number; name: string };
 export const PAY: Record<Pay, string> = { paid: "Paid", partial: "Partially paid", cod: "COD", pending: "Payment pending" };
 export const FUL: Record<Ful, string> = { unfulfilled: "Unfulfilled", on_hold: "On hold", in_process: "In process", partly: "Partly fulfilled", scheduled: "Scheduled", fulfilled: "Fulfilled" };
 export const FIELDS: [keyof Address, string][] = [["name", "Name"], ["address1", "Address line 1"], ["address2", "Address line 2"], ["city", "City"], ["zip", "Pin code"], ["state", "State"], ["country", "Country"], ["phone", "Phone"]];
+// "Choose orders" never goes further back than this day. Older orders can still be fetched by order ID.
+export const FIRST_DAY = "2026-12-01";
+export type LeftOut = { why: string; nos: string[] };
 export const MAX_TYPED = 25, MAX_FILE = 100;
 
 // What "Choose orders" can fetch. To bring an option back, remove the // in front of it.
