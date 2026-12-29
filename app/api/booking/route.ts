@@ -1,6 +1,7 @@
 // The app's server. The browser never sees the Supabase secret key or the Shopify keys.
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { fingerprint, openOrders, ordersById, ordersByNumber, Problem } from "@/lib/shopify";
+import { pickActions } from "@/lib/picking-server";
 import { csvRows, readPins } from "@/lib/pins";
 import { abroad, couriersAllowed, FETCH_FUL, FETCH_PAY, FIRST_DAY, FUL, HAND_SERVICES, manualReason, MAX_FILE, PAY, plain, problems, type Address, type Courier, type Found, type Label, type Order, type Skipped, WORLD } from "@/lib/orders";
 
@@ -204,6 +205,7 @@ const actions: Record<string, (b: Any, me: Me) => Promise<unknown>> = {
     return { labels: [label(o)], skipped: [] };
   },
 };
+Object.assign(actions, pickActions(db));   // picking and packing
 const NEED6 = "Run 6-pin-codes.sql in Supabase first, then try again.";
 async function sheetRows(link: string) {
   const id = link.match(/^https:\/\/docs\.google\.com\/spreadsheets\/d\/([\w-]{20,100})/)?.[1], gid = link.match(/[?#&]gid=(\d+)/)?.[1] ?? "0";
