@@ -43,8 +43,9 @@ export const bookable = (all: Courier[]) => all.filter((c) => !OFF_COURIERS.incl
 // COD, payment pending and partially paid orders use only these two, in this order. Paid orders use the pin code master.
 export const UNPAID_COURIERS = ["Blue Dart", "Delhivery"];
 export const couriersAllowed = (pay: Pay, all: Courier[]) => (pay === "paid" ? bookable(all) : UNPAID_COURIERS.flatMap((n) => bookable(all).filter((c) => c.name === n)));
-// Parcels outside India go only with World First. The rest of the manual list goes with one of the other two.
-export const WORLD = "World First", HAND_SERVICES = ["Blue Dart", "Delhivery"];
+// Parcels outside India go only with World First. The rest of the manual list goes with one of the others.
+export const WORLD = "World First", HAND_SERVICES = ["Blue Dart", "Delhivery", "India Post"];
+export const either = (l: string[]) => (l.length > 1 ? `${l.slice(0, -1).join(", ")} or ${l[l.length - 1]}` : l[0]);   // "Blue Dart, Delhivery or India Post"
 export const abroad = (a: Address) => !!a.country && !/^(india|in|ind|bharat)$/i.test(a.country.trim());
 export const region = (a: Address) => (abroad(a) ? [a.state, a.country].filter(Boolean).join(", ") : stateName(a));
 export const servicesFor = (a: Address) => (abroad(a) ? [WORLD] : HAND_SERVICES);
@@ -52,8 +53,8 @@ export const servicesFor = (a: Address) => (abroad(a) ? [WORLD] : HAND_SERVICES)
 export function manualReason(o: { pay: Pay; address: Address }) {
   if (abroad(o.address)) return `${o.address.country} is outside India: only ${WORLD}`;
   const state = blockedState(o.address);
-  if (state) return `${state} is reserved for Blue Dart and Delhivery`;
-  return o.pay !== "paid" && UNPAID_COURIERS.every((n) => OFF_COURIERS.includes(n)) ? `${PAY[o.pay]}: only Blue Dart or Delhivery` : "";
+  if (state) return `${state} is booked manually with ${either(HAND_SERVICES)}`;
+  return o.pay !== "paid" && UNPAID_COURIERS.every((n) => OFF_COURIERS.includes(n)) ? `${PAY[o.pay]}: booked manually with ${either(HAND_SERVICES)}` : "";
 }
 
 export const splitIds = (text: string) => [...new Set(text.split(/[\s,;]+/).map((x) => x.replace(/^#/, "")).filter(Boolean))];

@@ -1,9 +1,9 @@
 "use client";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api, apiSteps } from "@/lib/supabase";
-import { abroad, bookable, couriersAllowed, FETCH_FUL, FETCH_PAY, FIELDS, FIRST_DAY, FUL, MAX_FILE, MAX_TYPED, manualReason, PAY, problems, region, servicesFor, splitIds, WORLD, type Address, type Courier, type Ful, type Found, type Label, type LeftOut, type Pay, type Skipped } from "@/lib/orders";
+import { abroad, bookable, either, HAND_SERVICES, couriersAllowed, FETCH_FUL, FETCH_PAY, FIELDS, FIRST_DAY, FUL, MAX_FILE, MAX_TYPED, manualReason, PAY, problems, region, servicesFor, splitIds, WORLD, type Address, type Courier, type Ful, type Found, type Label, type LeftOut, type Pay, type Skipped } from "@/lib/orders";
 import { ago, dateError, Dates, days, dmy, errorText, Fold, GroupBy, isoDay, many, Modal, Msg, Parcels, RANGES, toTop, useAsk, useBusy, type Notice, type Range } from "./ui";
-import { active, matches, Table, Tabs, type Col, type Filters } from "./Table";
+import { active, matches, picks, Table, typed as typedIn, Tabs, type Col, type Filters } from "./Table";
 import { Labels, printLabels, readyText } from "./Strip";
 import { Pick } from "./Pick";
 
@@ -54,14 +54,16 @@ export default function Booking({ couriers: everyCourier, q, clearSearch, onPrin
   const setF = (nf: Filters) => {
     const c = columns(), lists = c.filter((x) => x.pick);
     setFilters(nf);
-    if (lists.some((x) => (nf[x.key] ?? "") !== (f[x.key] ?? ""))) { const any = lists.some((x) => nf[x.key]); setRows((l) => l.map((r) => ({ ...r, on: any && fresh(r) && matches(c, nf, q, r) }))); }
+    if (lists.some((x) => picks(nf, x.key).join("\n") !== picks(f, x.key).join("\n"))) { const any = lists.some((x) => picks(nf, x.key).length); setRows((l) => l.map((r) => ({ ...r, on: any && fresh(r) && matches(c, nf, q, r) }))); }
   };
   const order = (l: Row[]) => (group ? couriers.flatMap((c) => l.filter((r) => r.courier_id === c.id)) : l);
   const update = (test: (r: Row) => boolean, p: Partial<Row>) => setRows((l) => l.map((r) => (test(r) ? { ...r, ...p } : r)));
   const kinds = (l: Row[]) => couriers.map((c) => ({ c, n: l.filter((r) => r.courier_id === c.id).length })).filter((k) => k.n);
 
+  // The courier buttons switch to one courier. To choose several, use the dropdown under Courier.
+  const at = picks(f, "courier"), only = (c: string) => setF({ ...f, courier: at.length === 1 && at[0] === c ? [] : [c] });
   // Searching an order ID that was already printed shows it as a row that cannot be ticked.
-  const asked = stage === "found" && tab === "print" ? [f.no ?? "", ...q.split(/\s+/)].map((w) => w.trim().replace(/^#/, "")).find((w) => /\d{3}/.test(w) && /^[\w-]+$/.test(w)) ?? "" : "";
+  const asked = stage === "found" && tab === "print" ? [...typedIn(f, "no").split(/[\s,]+/), ...q.split(/\s+/)].map((w) => w.trim().replace(/^#/, "")).filter((w) => /\d{3}/.test(w) && /^[\w-]+$/.test(w)).slice(0, 10).join(",") : "";
   useEffect(() => {
     if (!asked) return setSeen([]);
     let on = true;
@@ -98,7 +100,7 @@ export default function Booking({ couriers: everyCourier, q, clearSearch, onPrin
     if (!byHand.length) return;
     const states = new Map<string, number>();
     for (const o of byHand) { const k = o.manual.split(/ is |:/)[0]; states.set(k, (states.get(k) ?? 0) + 1); }
-    if (await ask({ title: `${many(byHand.length, "order")} to book manually`, text: `These go with Blue Dart or Delhivery, and parcels outside India go with ${WORLD}. They get no label here and are not in the count. Find them in the Book manually tab, and tick them after you book them.`, list: [...states].sort((a, b) => b[1] - a[1]).map(([k, n]) => `${k}: ${n}`), buttons: [["view", "View them"], ["", "Go to orders to print"]] })) setTab("hand");
+    if (await ask({ title: `${many(byHand.length, "order")} to book manually`, text: `These go with ${either(HAND_SERVICES)}, and parcels outside India go with ${WORLD}. They get no label here and are not in the count. Find them in the Book manually tab, and tick them after you book them.`, list: [...states].sort((a, b) => b[1] - a[1]).map(([k, n]) => `${k}: ${n}`), buttons: [["view", "View them"], ["", "Go to orders to print"]] })) setTab("hand");
   };
   const pickFile = async (f?: File) => {
     if (!f) return;
@@ -118,7 +120,7 @@ export default function Booking({ couriers: everyCourier, q, clearSearch, onPrin
     const k = kinds(sel);
     if (k.length > 1) {
       const v = await ask({ title: "These orders have different couriers", text: `You selected ${k.map((x) => `${x.c.name} (${x.n})`).join(", ")}. Select orders with one courier only, then change it. Which ones do you want to keep selected?`, buttons: [["", "Cancel"], ...k.map((x): [string, string] => [String(x.c.id), `Only ${x.c.name}`])] });
-      if (v) setF({ ...f, courier: name(Number(v)) });
+      if (v) setF({ ...f, courier: [name(Number(v))] });
       return;
     }
     pickBox.current!.showModal();
@@ -129,11 +131,11 @@ export default function Booking({ couriers: everyCourier, q, clearSearch, onPrin
     if (change.length && !(await ask({ title: `Override ${from} with ${c.name}?`, text: `${many(change.length, "order")} will change from ${from} to ${c.name}.${sel.length > change.length ? ` ${many(sel.length - change.length, "order")} without a courier will also get ${c.name}.` : ""} Overridden orders show (O) next to the order ID.`, buttons: [["", "Cancel"], ["yes", "Override courier"]] }))) return;
     const ids = new Set(sel.map((r) => r.id));
     setRows((l) => l.map((r) => ({ ...r, on: ids.has(r.id), ...(ids.has(r.id) ? { courier_id: c.id, first: r.first ?? c.id } : {}) })));
-    if (f.courier) setFilters({ ...f, courier: c.name });
+    if (at.length) setFilters({ ...f, courier: [c.name] });
   };
   const removeCourier = async (l: Row[], title: string) => {
     const n = l.filter((r) => r.courier_id).length, keep = new Set(l.map((r) => r.id));
-    if (await ask({ title, text: `${many(n, "order")} will have no courier until you set one again.`, list: kinds(l).map((k) => `${k.c.name}: ${k.n}`), buttons: [["", "Cancel"], ["yes", "Remove courier"]] })) { setRows((x) => x.map((r) => (keep.has(r.id) ? { ...r, courier_id: null, first: r.auto } : r))); if (f.courier) setFilters({ ...f, courier: NONE }); }
+    if (await ask({ title, text: `${many(n, "order")} will have no courier until you set one again.`, list: kinds(l).map((k) => `${k.c.name}: ${k.n}`), buttons: [["", "Cancel"], ["yes", "Remove courier"]] })) { setRows((x) => x.map((r) => (keep.has(r.id) ? { ...r, courier_id: null, first: r.auto } : r))); if (at.length) setFilters({ ...f, courier: [NONE] }); }
   };
   const unpaid = sel.filter((r) => r.pay !== "paid").length;
 
@@ -146,7 +148,7 @@ export default function Booking({ couriers: everyCourier, q, clearSearch, onPrin
     { key: "phone", label: "Phone", width: "12%", text: (r) => r.address.phone || "Missing" },
     { key: "place", label: "Address", width: "19%", text: place },
     { key: "pay", label: "Payment", width: "8%", pick: true, text: due },
-    { key: "service", label: "Service", width: "10%", pick: true, text: (r) => (r.booked ? r.booked.service || "Not saved" : servicesFor(r.address).join(" or ")), cell: (r) => (r.booked ? <span className="tag">{r.booked.service || "Not saved"}</span> : servicesFor(r.address).join(" or ")) },
+    { key: "service", label: "Service", width: "10%", pick: true, text: (r) => (r.booked ? r.booked.service || "Not saved" : either(servicesFor(r.address))), cell: (r) => (r.booked ? <span className="tag">{r.booked.service || "Not saved"}</span> : either(servicesFor(r.address))) },
     { key: "done", label: "Booking", width: "11%", pick: true, text: (r) => (r.booked ? "Booked" : "To book"),
       cell: (r) => r.booked ? <span className="yes">✓ Booked{r.booked.by && ` by ${r.booked.by}`}, {when(r.booked.at)} <button className="link" disabled={busy} onClick={() => undo(r)}>Undo</button></span> : <span className="no" title={r.manual}>To book</span> },
   ];
@@ -228,7 +230,7 @@ export default function Booking({ couriers: everyCourier, q, clearSearch, onPrin
     {stage === "found" && <div className="fill flow">
       <section ref={tile} className="tools split" aria-label="Orders and couriers">
         <div className="row between"><div className="row"><Tabs at={tab} set={setTab} list={[["print", "To print", rows.length], ["hand", "Book manually", hand.filter((r) => !r.booked).length]]} />
-          {tab === "print" && <><button className="chip" aria-pressed={!f.courier} onClick={() => setF({ ...f, courier: "" })}>All {rows.length}</button>{none > 0 && <button className="chip" aria-pressed={f.courier === NONE} onClick={() => setF({ ...f, courier: f.courier === NONE ? "" : NONE })}>No courier {none}</button>}{kinds(rows).map(({ c, n }) => <button key={c.id} className="chip" aria-pressed={f.courier === c.name} onClick={() => setF({ ...f, courier: f.courier === c.name ? "" : c.name })}>{c.name} {n}</button>)}</>}</div>
+          {tab === "print" && <><button className="chip" aria-pressed={!at.length} onClick={() => setF({ ...f, courier: [] })}>All {rows.length}</button>{none > 0 && <button className="chip" aria-pressed={at.includes(NONE)} onClick={() => only(NONE)}>No courier {none}</button>}{kinds(rows).map(({ c, n }) => <button key={c.id} className="chip" aria-pressed={at.includes(c.name)} onClick={() => only(c.name)}>{c.name} {n}</button>)}</>}</div>
           {tab === "print" ? <GroupBy on={group} set={setGroup} /> : <div className="row"><p className="soft">Book these with the service shown, then tick them.</p>{leftLink}</div>}</div>
         {tab === "print" && <div className="row between"><div className="row"><p role="status"><strong>{filtered ? `${shown.length} of ${many(rows.length, "order")}` : many(rows.length, "order")}</strong>, {sel.length} selected</p>{filtered && <button className="link" onClick={reset}>Clear filters</button>}{leftLink}</div>
           <div className="row"><button className="btn main" disabled={!sel.length} onClick={openPicker}>{kinds(sel).length ? "Override courier" : "Set courier"}</button><button className="btn" disabled={!sel.some((r) => r.courier_id)} onClick={() => removeCourier(sel, "Remove courier from the selected orders?")}>Remove from selected</button><button className="btn" disabled={none === rows.length} onClick={() => removeCourier(rows, "Clear the courier for all orders?")}>Clear for all</button></div></div>}

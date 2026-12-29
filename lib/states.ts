@@ -1,4 +1,4 @@
-// States reserved for Blue Dart and Delhivery, so this app must not book them (OR is Odisha).
+// States booked manually (Blue Dart, Delhivery or India Post), so this app must not book them (OR is Odisha).
 // Their orders are not counted. They are listed at the end of the Booking page to be booked by hand.
 export const MANUAL_STATES: string[] = ["AR", "AS", "BR", "CG", "GA", "HP", "JH", "MP", "MN", "ML", "MZ", "NL", "OR", "PB", "RJ", "SK", "TR", "UK", "WB"];
 

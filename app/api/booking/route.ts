@@ -163,9 +163,9 @@ const actions: Record<string, (b: Any, me: Me) => Promise<unknown>> = {
   },
   // Printed orders whose ID contains what was searched, so the Booking page can show that they are done: { q }
   async printed(b, me) {
-    const q = String(b.q ?? "").replace(/[^A-Za-z0-9-]/g, "").slice(0, 30);
-    if (q.length < 3) return { orders: [] };
-    const { data, error } = await db().from("printed_orders").select("shopify_order_id, order_no, courier_id, payment, order_status, address, print_batches(created_at, staff(name))").eq("is_reprint", false).ilike("order_no", `%${q}%`).order("id", { ascending: false }).limit(20);
+    const words = String(b.q ?? "").split(",").map((w) => w.replace(/[^A-Za-z0-9-]/g, "").slice(0, 30)).filter((w) => w.length >= 3).slice(0, 10);
+    if (!words.length) return { orders: [] };
+    const { data, error } = await db().from("printed_orders").select("shopify_order_id, order_no, courier_id, payment, order_status, address, print_batches(created_at, staff(name))").eq("is_reprint", false).or(words.map((w) => `order_no.ilike.%${w}%`).join(",")).order("id", { ascending: false }).limit(20);
     if (error) throw error;
     const none: Address = { name: "", address1: "", address2: "", city: "", state: "", zip: "", country: "", phone: "" };
     return { orders: (data as Any[]).map((r): Found => ({ id: r.shopify_order_id, no: r.order_no, pay: r.payment, ful: r.order_status, due: 0, created: "", address: { ...none, ...r.address }, courier_id: r.courier_id, manual: "", booked: null, seen: "", printed: { by: me.role === "admin" ? r.print_batches.staff.name : "", at: r.print_batches.created_at } })) };
