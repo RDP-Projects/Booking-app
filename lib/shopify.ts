@@ -112,3 +112,33 @@ export async function ordersById(ids: string[]) {
   }
   return out;
 }
+
+// ---- Timeline comments: what the team writes on an order in Shopify ----
+export type TimelineComment = { id: string; order_id: string; no: string; author: string; message: string; edited: boolean; at: string };
+let names = true;   // Shopify shares staff names only with some stores and apps. When it refuses, comments are read without them.
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+async function events(ids: string[], after: string | null): Promise<any[]> {
+  const ask = (who: boolean) => gql(`query($i:[ID!]!,$c:String){nodes(ids:$i){... on Order{id name events(first:50,after:$c){pageInfo{hasNextPage endCursor} nodes{__typename ... on CommentEvent{id createdAt edited rawMessage ${who ? "author{name}" : ""}}}}}}}`, { i: ids, c: after });
+  if (names) { try { return (await ask(true)).nodes; } catch (e) { const all = (await ask(false)).nodes; names = false; console.error("No staff names from Shopify:", e instanceof Error ? e.message : e); return all; } }
+  return (await ask(false)).nodes;
+}
+export async function timelineComments(ids: string[]) {
+  const out: TimelineComment[] = [], some: string[] = [];
+  for (let i = 0; i < ids.length; i += 100) {
+    const d = await gql("query($i:[ID!]!){nodes(ids:$i){... on Order{id hasTimelineComment}}}", { i: ids.slice(i, i + 100) });
+    for (const n of d.nodes) if (n?.hasTimelineComment) some.push(n.id);
+  }
+  for (let i = 0; i < some.length; i += 5) {
+    let left: [string[], string | null][] = [[some.slice(i, i + 5), null]];
+    while (left.length) {
+      const next: typeof left = [];
+      for (const [part, after] of left) for (const o of await events(part, after)) {
+        if (!o?.id) continue;
+        for (const e of o.events.nodes) if (e.__typename === "CommentEvent") out.push({ id: e.id, order_id: o.id, no: String(o.name).replace(/^#/, ""), author: e.author?.name ?? "", message: String(e.rawMessage ?? "").replace(/\u0000/g, ""), edited: !!e.edited, at: e.createdAt });
+        if (o.events.pageInfo.hasNextPage) next.push([[o.id], o.events.pageInfo.endCursor]);
+      }
+      left = next;
+    }
+  }
+  return out;
+}

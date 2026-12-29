@@ -10,7 +10,7 @@ import { Pick } from "./Pick";
 // auto: the 1st choice from the pin code list. first: the courier the order got first. When the courier is something else, that is an override.
 type Row = Found & { on: boolean; first: number | null; auto: number | null };
 const row = (o: Found): Row => ({ ...o, on: false, first: o.courier_id, auto: o.courier_id });
-type Result = { orders: Found[]; note: string; total?: number; left?: LeftOut[]; missing: string[]; refused: string[] };
+type Result = { orders: Found[]; ids?: string[]; note: string; total?: number; left?: LeftOut[]; missing: string[]; refused: string[] };
 const ABOUT: Partial<Record<Pay | Ful, string>> = { paid: "Full amount received", partial: "Some amount still due", cod: "Pay on delivery", pending: "Not received yet", unfulfilled: "Not sent yet", on_hold: "Stopped in Shopify", in_process: "Work has started", partly: "Some items sent", scheduled: "To be sent later" };
 const NONE = "Not set";
 const flip = <T,>(l: T[], v: T) => (l.includes(v) ? l.filter((x) => x !== v) : [...l, v]);
@@ -20,7 +20,7 @@ const over = (r: Row) => !!r.courier_id && !!r.first && r.courier_id !== r.first
 const list = (s: Skipped[]) => s.map((x) => `${x.no}: ${x.why}`);
 const fresh = (r: Found) => !r.printed && r.ful !== "fulfilled";           // other orders are never ticked for the user
 
-export default function Booking({ couriers: everyCourier, q, clearSearch, onPrinted }: { couriers: Courier[]; q: string; clearSearch: () => void; onPrinted: (n: Notice) => void }) {
+export default function Booking({ couriers: everyCourier, q, clearSearch, onPrinted, admin }: { admin: boolean; couriers: Courier[]; q: string; clearSearch: () => void; onPrinted: (n: Notice) => void }) {
   const couriers = useMemo(() => bookable(everyCourier), [everyCourier]), [hand, setHand] = useState<Row[]>([]), [openA, setOpenA] = useState(true), [openB, setOpenB] = useState(true);
   const [pay, setPay] = useState<Pay[]>(["paid"]), [ful, setFul] = useState<Ful[]>(["unfulfilled"]), [range, setRange] = useState<Range>("any"), [from, setFrom] = useState(ago(6)), [to, setTo] = useState(ago(0)), [typed, setTyped] = useState(""), [file, setFile] = useState<{ name: string; ids: string[] } | null>(null), [fileBad, setFileBad] = useState("");
   const [stage, setStage] = useState<"start" | "fetch" | "found" | "preview" | "ready">("start"), [step, setStep] = useState({ n: 0, count: 0, manual: false });
@@ -80,6 +80,17 @@ export default function Booking({ couriers: everyCourier, q, clearSearch, onPrin
   }, [stage]);
 
   // ---- fetching ----
+  // Runs after the orders are on the screen, so comments never slow down or stop a booking.
+  const talk = useRef(0), [comments, setComments] = useState("");
+  const saveComments = async (ids: string[]) => {
+    const mine = ++talk.current;
+    let n = 0;
+    setComments(ids.length ? "Saving Shopify comments…" : "");
+    try {
+      for (let i = 0; i < ids.length; i += 100) { n += (await api<{ saved: number }>({ action: "comments", ids: ids.slice(i, i + 100) })).saved; if (mine !== talk.current) return; }
+      if (ids.length) setComments(n ? `${many(n, "Shopify comment")} saved` : "No Shopify comments");
+    } catch (e) { if (mine === talk.current) setComments(`Shopify comments not saved. ${errorText(e)}`); }
+  };
   const fetchOrders = async (body: object, manual: boolean, box: React.RefObject<HTMLDialogElement | null>) => {
     if (rows.length + hand.length && !(await ask({ title: "Replace the orders on screen?", text: `${many(rows.length + hand.length, "order")} on screen will be cleared, along with the couriers and address changes you made. Printed orders are not affected.`, buttons: [["", "Keep them"], ["yes", "Clear and fetch"]] }))) return;
     box.current?.close();
@@ -91,6 +102,7 @@ export default function Booking({ couriers: everyCourier, q, clearSearch, onPrin
         byHand = r.orders.filter((o) => o.manual && !o.booked && !o.printed);
         setRows(r.orders.filter((o) => !o.manual && !o.printed).map(row)); setGone(r.orders.filter((o) => o.printed).map(row)); setHand(r.orders.filter((o) => o.manual && !o.printed).map(row));
         if (r.left) setTally({ total: r.total!, hand: r.orders.filter((o) => o.manual).length, print: r.orders.filter((o) => !o.manual).length, left: r.left });
+        void saveComments(r.ids ?? r.orders.map((o) => o.id));
         if (r.note) setNotice({ text: r.note, kind: "warn" });
         lost = [...r.missing.map((x) => `${x}: not found in Shopify`), ...r.refused.map((x) => `${x}: cancelled or refunded`)];
         setStage(manual && !r.orders.length ? "start" : "found");
@@ -217,6 +229,7 @@ export default function Booking({ couriers: everyCourier, q, clearSearch, onPrin
       <div className="row between"><small role="status" style={tooMany ? { color: "#8a1a09" } : undefined}>{tooMany ? `${ids.length} order IDs. Only ${limit} are allowed at a time.` : `${ids.length} of ${limit} order IDs`}</small><button className="btn main" disabled={off || !ids.length || tooMany} onClick={() => fetchOrders({ action: "find", ids }, true, manualBox)}>Find orders</button></div></div></div>;
   const missed = tally ? tally.left.reduce((n, l) => n + l.nos.length, 0) : 0;
   const leftLink = tally && missed > 0 && <button className="link" onClick={() => leftBox.current!.showModal()}>{missed} left out of {tally.total}. See why</button>;
+  const talkLine = admin && comments && <span className="soft" role="status">{comments}</span>;
   const landing = stage === "start", MANUAL = "Upload an Excel file, or type the order IDs. Payment and order status are not used here.";
 
   return <>
@@ -231,8 +244,8 @@ export default function Booking({ couriers: everyCourier, q, clearSearch, onPrin
       <section ref={tile} className="tools split" aria-label="Orders and couriers">
         <div className="row between"><div className="row"><Tabs at={tab} set={setTab} list={[["print", "To print", rows.length], ["hand", "Book manually", hand.filter((r) => !r.booked).length]]} />
           {tab === "print" && <><button className="chip" aria-pressed={!at.length} onClick={() => setF({ ...f, courier: [] })}>All {rows.length}</button>{none > 0 && <button className="chip" aria-pressed={at.includes(NONE)} onClick={() => only(NONE)}>No courier {none}</button>}{kinds(rows).map(({ c, n }) => <button key={c.id} className="chip" aria-pressed={at.includes(c.name)} onClick={() => only(c.name)}>{c.name} {n}</button>)}</>}</div>
-          {tab === "print" ? <GroupBy on={group} set={setGroup} /> : <div className="row"><p className="soft">Book these with the service shown, then tick them.</p>{leftLink}</div>}</div>
-        {tab === "print" && <div className="row between"><div className="row"><p role="status"><strong>{filtered ? `${shown.length} of ${many(rows.length, "order")}` : many(rows.length, "order")}</strong>, {sel.length} selected</p>{filtered && <button className="link" onClick={reset}>Clear filters</button>}{leftLink}</div>
+          {tab === "print" ? <GroupBy on={group} set={setGroup} /> : <div className="row"><p className="soft">Book these with the service shown, then tick them.</p>{leftLink}{talkLine}</div>}</div>
+        {tab === "print" && <div className="row between"><div className="row"><p role="status"><strong>{filtered ? `${shown.length} of ${many(rows.length, "order")}` : many(rows.length, "order")}</strong>, {sel.length} selected</p>{filtered && <button className="link" onClick={reset}>Clear filters</button>}{leftLink}{talkLine}</div>
           <div className="row"><button className="btn main" disabled={!sel.length} onClick={openPicker}>{kinds(sel).length ? "Override courier" : "Set courier"}</button><button className="btn" disabled={!sel.some((r) => r.courier_id)} onClick={() => removeCourier(sel, "Remove courier from the selected orders?")}>Remove from selected</button><button className="btn" disabled={none === rows.length} onClick={() => removeCourier(rows, "Clear the courier for all orders?")}>Clear for all</button></div></div>}
       </section>
       {tab === "print" ? <>

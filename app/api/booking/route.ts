@@ -1,6 +1,6 @@
 // The app's server. The browser never sees the Supabase secret key or the Shopify keys.
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
-import { fingerprint, openOrders, ordersById, ordersByNumber, Problem } from "@/lib/shopify";
+import { fingerprint, openOrders, ordersById, ordersByNumber, Problem, timelineComments } from "@/lib/shopify";
 import { csvRows, readPins } from "@/lib/pins";
 import { abroad, couriersAllowed, FETCH_FUL, FETCH_PAY, FIRST_DAY, FUL, HAND_SERVICES, manualReason, MAX_FILE, PAY, plain, problems, type Address, type Courier, type Found, type Label, type Order, type Skipped, WORLD } from "@/lib/orders";
 
@@ -110,7 +110,7 @@ async function start(b: Any, step: Step, me: Me) {
     else if (booked[o.id]) out("Already booked manually", o.no);
   }
   for (const d of dropped) out(d.why, d.no);
-  return { orders: await present(left, {}, {}, step), total: all.length + dropped.length, left: [...why].map(([w, nos]) => ({ why: w, nos })), note, missing: [], refused: [] };
+  return { orders: await present(left, {}, {}, step), ids: all.map((o) => o.id), total: all.length + dropped.length, left: [...why].map(([w, nos]) => ({ why: w, nos })), note, missing: [], refused: [] };
 }
 async function find(b: Any, step: Step, me: Me) {
   const ids = [...new Set(strings(b.ids).map((x) => x.trim().replace(/^#/, "")).filter(Boolean))];
@@ -147,6 +147,16 @@ async function check(b: Any) {
 const label = ({ id, no, courier_id, address }: Label): Label => ({ id, no, courier_id, address });
 
 const actions: Record<string, (b: Any, me: Me) => Promise<unknown>> = {
+  // Copies the Shopify timeline comments of these orders into order_comments: { ids }, at most 100 at a time.
+  async comments(b) {
+    const ids = strings(b.ids).filter((x) => /^gid:\/\/shopify\/Order\/\d+$/.test(x)).slice(0, 100);
+    if (!ids.length) return { saved: 0 };
+    const found = await timelineComments(ids);
+    const { data, error } = await db().rpc("save_comments", { p_orders: ids, p_comments: found });
+    if (error?.code === "PGRST202") throw new Problem("Run 7-order-comments.sql in Supabase first.");
+    if (error) throw error;
+    return { saved: data as number };
+  },
   async approve(b, me) {
     const { ready, skipped } = await check(b), done = await printedBefore(ready.map((o) => o.id), me);
     const ok = ready.filter((o) => !done[o.id]);
