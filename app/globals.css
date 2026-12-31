@@ -80,3 +80,9 @@ dialog{border:0;border-radius:16px;padding:clamp(1rem,3vw,1.6rem);width:min(720p
 @media(prefers-reduced-motion:reduce){.spin{animation:none}.prog i{transition:none}}
 
 @media(max-width:480px){.stats{width:100%}.stats div{flex:1;min-width:0;padding:6px 10px}}
+
+/* Old samples: one line for each short name */
+.names{list-style:none;margin:0;padding:0;border:1px solid var(--line);border-radius:12px}.names li{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.2fr) auto;gap:8px 16px;align-items:center;padding:10px 14px}.names li+li{border-top:1px solid var(--line)}.names strong{overflow-wrap:anywhere}.names small{display:block}.count{display:flex;flex-wrap:wrap;gap:8px;margin:0;padding:0;list-style:none}
+@media(max-width:720px){.names li{grid-template-columns:minmax(0,1fr) auto}.names li>.pickcell{grid-column:1/-1;grid-row:2}}
+@media(max-width:900px){nav{overflow-x:auto;justify-content:flex-start;scrollbar-width:none}nav button{flex:1 0 auto;white-space:nowrap}}
+.count .tag{white-space:normal;max-width:100%;overflow-wrap:anywhere}.count{min-width:0}

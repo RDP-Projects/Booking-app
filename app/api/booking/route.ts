@@ -1,6 +1,7 @@
 // The app's server. The browser never sees the Supabase secret key or the Shopify keys.
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
-import { fingerprint, openOrders, ordersById, ordersByNumber, Problem, timelineComments } from "@/lib/shopify";
+import { fingerprint, openOrders, ordersById, oldOrders, ordersByNumber, Problem, timelineComments } from "@/lib/shopify";
+import { readAll, type OldComment, type Product, type ShortName } from "@/lib/samples";
 import { csvRows, readPins } from "@/lib/pins";
 import { abroad, couriersAllowed, FETCH_FUL, FETCH_PAY, FIRST_DAY, FUL, HAND_SERVICES, manualReason, MAX_FILE, PAY, plain, problems, type Address, type Courier, type Found, type Label, type Order, type Skipped, WORLD } from "@/lib/orders";
 
@@ -233,7 +234,50 @@ async function savePins(rows: unknown[][], link: string) {
   if (error) throw error;
   return read.report;
 }
+const NEED8 = "Run 8-old-samples.sql in Supabase first, then try again.", OLD_DAYS = 60;   // Shopify gives an app only the last 60 days
+// Reads a whole table. Supabase gives at most 1000 rows at a time.
+async function every<T>(table: string, cols: string, order: string) {
+  const out: T[] = [];
+  for (let i = 0; ; i += 1000) {
+    const { data, error } = await db().from(table).select(cols).order(order).range(i, i + 999);
+    if (noTable(error)) throw new Problem(NEED8);
+    if (error) throw error;
+    out.push(...(data as T[]));
+    if (data.length < 1000) return out;
+  }
+}
 const adminActions: typeof actions = {
+  // Copies one page of old orders with a comment: { after }. The page calls this again until there is no next.
+  async old_read(b) {
+    const from = new Date(Date.now() + 5.5 * 36e5 - OLD_DAYS * 864e5).toISOString().slice(0, 10), p = await oldOrders(from, typeof b.after === "string" ? b.after : null);
+    const { error } = await db().rpc("save_old_orders", { p_orders: p.orders, p_comments: p.comments });
+    if (error?.code === "PGRST202") throw new Problem(NEED8);
+    if (error) throw error;
+    return { read: p.read, orders: p.orders.length, comments: p.comments.length, day: p.day, next: p.next };
+  },
+  // Finds the products in all saved comments, and saves them with each order
+  async old_match() {
+    const [comments, products, saved, had] = await Promise.all([every<OldComment>("order_comments", "shopify_order_id, order_no, message, commented_at", "id"), every<Product>("products", "code, name", "code"), every<ShortName>("short_names", "short, label, code", "short"), every<{ shopify_order_id: string }>("sample_history", "shopify_order_id", "shopify_order_id")]);
+    const known = new Set(had.map((h) => h.shopify_order_id)), r = readAll(comments.filter((c) => known.has(c.shopify_order_id)), products, saved);
+    for (let i = 0; i < r.orders.length; i += 1000) { const { error } = await db().rpc("save_old_samples", { p: r.orders.slice(i, i + 1000) }); if (error) throw error; }
+    const count = new Map<string, number>();
+    for (const o of r.orders) for (const c of o.samples) count.set(c, (count.get(c) ?? 0) + 1);
+    return { products, saved, orders: r.orders.length, found: r.orders.filter((o) => o.samples.length).length, samples: [...count].sort((a, b) => b[1] - a[1]), couriers: r.orders.filter((o) => o.courier).length, notes: r.notes, more: Math.max(0, r.unknown.length - 200), unknown: r.unknown.slice(0, 200) };
+  },
+  // Remembers what the team means by a short name: { list: [{ short, label, code }] }. No code means that it is not a sample.
+  async old_names(b) {
+    const list = (Array.isArray(b.list) ? (b.list as Any[]) : []).slice(0, 300).map((x) => ({ short: String(x?.short ?? "").slice(0, 80), label: String(x?.label ?? "").slice(0, 80), code: x?.code ? String(x.code) : null })).filter((x) => /^[a-z]{2,}$/.test(x.short));
+    if (!list.length) throw new Problem("Choose a product first.");
+    const { error } = await db().from("short_names").upsert(list, { onConflict: "short" });
+    if (noTable(error)) throw new Problem(NEED8);
+    if (error) throw error;
+    return { ok: true };
+  },
+  async old_forget(b) {
+    const { error } = await db().from("short_names").delete().eq("short", String(b.short));
+    if (error) throw error;
+    return { ok: true };
+  },
   async pins_info() {
     const { count, error } = await db().from("pincodes").select("pin", { count: "exact", head: true });
     const { data, error: e2 } = await db().from("settings").select("key, value, updated_at");

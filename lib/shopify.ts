@@ -123,13 +123,18 @@ async function events(ids: string[], after: string | null): Promise<any[]> {
   return (await ask(false)).nodes;
 }
 export async function timelineComments(ids: string[]) {
-  const out: TimelineComment[] = [], some: string[] = [];
+  const some: string[] = [];
   for (let i = 0; i < ids.length; i += 100) {
     const d = await gql("query($i:[ID!]!){nodes(ids:$i){... on Order{id hasTimelineComment}}}", { i: ids.slice(i, i + 100) });
     for (const n of d.nodes) if (n?.hasTimelineComment) some.push(n.id);
   }
-  for (let i = 0; i < some.length; i += 5) {
-    let left: [string[], string | null][] = [[some.slice(i, i + 5), null]];
+  return commentsOf(some);
+}
+// The comments of orders that are known to have one. Five orders in one request, three requests at a time.
+async function commentsOf(some: string[]) {
+  const out: TimelineComment[] = [], groups = Array.from({ length: Math.ceil(some.length / 5) }, (_, i) => some.slice(i * 5, i * 5 + 5));
+  const work = async () => { for (let g = groups.shift(); g; g = groups.shift()) {
+    let left: [string[], string | null][] = [[g, null]];
     while (left.length) {
       const next: typeof left = [];
       for (const [part, after] of left) for (const o of await events(part, after)) {
@@ -139,6 +144,16 @@ export async function timelineComments(ids: string[]) {
       }
       left = next;
     }
-  }
+  } };
+  await Promise.all([work(), work(), work()]);
   return out;
+}
+// One page of all orders from a day until now, newest first, also the fulfilled and archived ones. Gives back the orders that have a comment.
+export async function oldOrders(from: string, after: string | null) {
+  const q = `created_at:>='${new Date(Date.parse(from + "T00:00:00Z") - IST).toISOString().slice(0, 19)}Z'`;
+  const d = (await gql("query($c:String,$q:String){orders(first:50,after:$c,query:$q,sortKey:CREATED_AT,reverse:true){pageInfo{hasNextPage endCursor} nodes{id name createdAt phone hasTimelineComment shippingAddress{phone}}}}", { c: after, q })).orders;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const inside = (d.nodes as any[]).filter((n) => istDay(n.createdAt) >= from), some = inside.filter((n) => n.hasTimelineComment);
+  return { read: inside.length, day: inside.length ? istDay(inside[inside.length - 1].createdAt) : "", next: d.pageInfo.hasNextPage && inside.length ? (d.pageInfo.endCursor as string) : null,
+    orders: some.map((n) => ({ id: n.id as string, no: String(n.name).replace(/^#/, ""), phone: String(n.shippingAddress?.phone || n.phone || ""), on: istDay(n.createdAt) })), comments: await commentsOf(some.map((n) => n.id)) };
 }
